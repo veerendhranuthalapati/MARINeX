@@ -1,0 +1,69 @@
+# MARINeX REAL S1 V1 data-processing configuration.
+# Everything that touches disk resolves through MARINEX_DATA_ROOT (env) with a
+# documented fallback to <home>/marinex_data -- never invented paths.
+#
+# This config is a SPECIFICATION. The pilot subset described here is what
+# scripts/fetch_real_s1.py --k N actually acquires (deterministic first-K of the
+# single-class archives). It is intentionally small (dev host < 12 GiB free).
+
+dataset_id: REAL_S1_V1
+version: "1.0.0"
+
+source:
+  part_i:   10.5281/zenodo.8346860       # 1200 oil images + masks
+  part_ii:  10.5281/zenodo.8253899       # 685 no-oil + 685 lookalike images + masks
+  part_iii: 10.5281/zenodo.13761290      # LOCKED test (150 per class), never fit/tune
+
+storage:
+  root_env: MARINEX_DATA_ROOT            # default <home>/marinex_data
+  raw_sentinel1: raw/sentinel1
+  large_data_note: large data stays outside git; .gitignore protects repo-local dirs
+
+image:
+  format: TIFF (float32, 2 bands)
+  bands: [VV, VH]
+  sigma0_units: dB
+  size_px: [2048, 2048]
+  bands_expect: 2                        # verified at ingest; warning, not hard fail
+  georeferenced_expect: false            # dataset ships tiles WITHOUT CRS; we never invent coords
+
+labels:
+  class_column: class
+  values:
+    oil: {mask: "foreground 1 = oil-slick-like SAR pattern", background: 0}
+    no_oil: {mask: "all zeros by design (clean sea)"}
+    lookalike: {mask: "all zeros by design (non-oil dark SAR signature, negative foreground)"}
+  class_from: source_archive_never_mask_value   # no_oil/lookalike masks are all zero
+
+split:
+  strategy: group_aware_parent_scene
+  grouping_unit: 2048x2048 image product   # atomic; true acquisition scene IDs not provided
+  ratio: {train: 0.70, val: 0.15, test: 0.15}
+  seed: 42
+  part_iii: LOCKED_TEST
+
+pilot:
+  per_class: 12                           # scripts/fetch_real_s1.py --k 12
+  justification: |
+    Full image archives are 22.9-40.7 GB (solid 7z); the developer host has
+    <12 GiB free, so a 200/200/200 pilot would not fit. First-K-of-single-class
+    archives gives a balanced, reproducible pilot; expanded later in Colab.
+
+preprocessing:       # NOT YET MEASURED on real data; spec only (synthetic baseline
+  normalization: percentile   # persists: SARPreprocessor(percentile, (2,98)) -- unmodified)
+  clip_percentiles: [2.0, 98.0]
+  tile_size_px: 256
+  channels_variant: VV_VH_DIFF
+  notes: |
+    Preprocessing statistics must be derived from TRAIN only; tile patches from
+    one image never cross splits. Any deviation from this spec is a leakage bug.
+
+validation:
+  fail_on: [dims_mismatch, image_nan_inf, nonzero_mask_for_negative_class]
+
+artifacts:
+  audit: artifacts/real_s1/REAL_S1_V1_LEAKAGE_AUDIT.md
+  inspection: artifacts/real_s1_inspection/
+  pair_csvs: data/pairs/real_s1/
+  split_json: data/splits/real_s1_v1_split.json
+  manifest_csv: data/manifests/REAL_S1_V1.csv

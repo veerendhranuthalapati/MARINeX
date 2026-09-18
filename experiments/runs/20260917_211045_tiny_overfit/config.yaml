@@ -1,0 +1,26 @@
+dataset: REAL_S1_V1 pilot
+manifest: data\manifests\REAL_S1_V1.csv
+split_file: data\splits\real_s1_v1_split.json
+split_strategy: group_aware_parent_scene
+tile: 256
+channels: VV_VH
+normalization: clip(-50,10)
+loss: BCE+Dice
+optimizer: AdamW
+lr: 0.001
+weight_decay: 0.0001
+model:
+  name: unet
+  base_features: 32
+  in_channels: 2
+epochs: 25
+batch_size: 8
+seed: 42
+device:
+  device: cpu
+  cuda_available: false
+  gpu_count: 0
+  gpu_names: []
+  torch_version: 2.14.0+cpu
+  python_version: 3.13.3
+stage: tiny_overfit

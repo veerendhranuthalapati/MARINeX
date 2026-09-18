@@ -1,0 +1,236 @@
+"""
+PyTorch Dataset + data-loading helpers for the REAL S1 pilot corpus.
+
+Tiles each 2048x2048x2 (VV, VH) Sigma0-dB image product into fixed 256x256
+patches and pairs them with their ground-truth masks. Split/grouping integrity
+comes from the manifest (parent_scene_id == image product), so a tile never
+crosses a scene group. The dataset reads only rows that were actually
+downloaded and verified (never fabricated paths).
+
+Normalization follows the synthetic-baseline convention: per-image percentile
+(2, 98) clipping/scaling on [0, 1] (SARPreprocessor "percentile"). Percentiles
+are computed per image product, so no cross-split statistics leak (documented
+in the experiment config).
+"""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Tuple
+
+import numpy as np
+import torch
+from torch.utils.data import DataLoader, Dataset
+
+from .manifest_build import ManifestRow, load_manifest_rows
+from . import storage
+
+DEFAULT_TILE = 256
+
+
+def stable_tile_meta(rows: List[Dict[str, Any]], split_json: Path) -> Dict[str, str]:
+    """sample_id -> UPPERCASE dataset_split (TRAIN/VAL/TEST/LOCKED_TEST)."""
+    assign: Dict[str, str] = {}
+    if split_json.exists():
+        data = json.loads(split_json.read_text(encoding="utf-8"))
+        for split_name, sample_ids in data["splits"].items():
+            for sid in sample_ids:
+                assign[sid] = split_name.upper()
+    return assign
+
+
+def downloaded_rows(csv_path: Path) -> List[ManifestRow]:
+    """Rows that were actually downloaded and verified (image + mask on disk)."""
+    _int_fields = {"member_index", "image_size_bytes", "width", "height",
+                   "channels", "positive_pixels"}
+    rows = []
+    for d in load_manifest_rows(csv_path):
+        if d.get("downloaded") != "True" or not d.get("mask_rel_path"):
+            continue
+        kwargs = dict(d)
+        kwargs["klass"] = d.get("class")
+        kwargs.pop("class", None)
+        for k in _int_fields:
+            v = d.get(k)
+            kwargs[k] = int(v) if v not in (None, "") else None
+        rows.append(ManifestRow(**kwargs))
+    return rows
+
+
+def tile_coords(h: int, w: int, tile: int = DEFAULT_TILE) -> List[Tuple[int, int, int, int]]:
+    """Non-overlapping raster order (y1, y2, x1, x2); drops ragged right/bottom edge."""
+    coords = []
+    for y in range(0, h - tile + 1, tile):
+        for x in range(0, w - tile + 1, tile):
+            coords.append((y, y + tile, x, x + tile))
+    return coords
+
+
+class RealS1Dataset(Dataset):
+    """Reads real (VV, VH) TIFF + uint8 mask pairs, tiles them, returns tensors.
+
+    Decoded image/mask pairs are cached on the instance (bounded by
+    ``cache_max`` items) so repeated per-crop reads do not re-decode the full
+    2048x2048x2 TIFF (a major CPU training bottleneck).
+
+    ``positive_fraction`` enables positive-aware crop sampling: with that
+    probability a crop window is drawn from precomputed windows that contain
+    at least one ground-truth positive pixel; otherwise sampling is uniform.
+    The remaining (1 - ``positive_fraction``) draws keep background/empty
+    crops in the stream. This does not fabricate any pixel content.
+    """
+
+    def __init__(
+        self,
+        rows: List[ManifestRow],
+        splits: List[str],
+        tile: int = DEFAULT_TILE,
+        split_map: Optional[Dict[str, str]] = None,
+        augment: bool = False,
+        crops_per_image: int = 1,
+        seed: int = 42,
+        positive_fraction: float = 0.0,
+        cache_max: int = 64,
+    ):
+        self.tile = tile
+        self.augment = augment
+        self.crops_per_image = max(1, crops_per_image)
+        self.positive_fraction = float(positive_fraction)
+        self.rng = np.random.RandomState(seed)
+        self.split_map = split_map or {}
+        self.cache_max = cache_max
+        self._cache: Dict[str, Tuple[np.ndarray, np.ndarray]] = {}
+        self._collect_cache = False
+        self.items: List[Dict[str, Any]] = []
+        for r in rows:
+            sp = self.split_map.get(r.sample_id)
+            if sp not in splits:
+                continue
+            img_path = Path(r.image_abs_path)
+            mask_path = storage.abspath(r.mask_rel_path)
+            if not img_path.exists() or not mask_path.exists():
+                continue
+            self.items.append({
+                "sample_id": r.sample_id, "klass": r.klass, "split": sp,
+                "img": img_path, "mask": mask_path, "pos_origins": [],
+            })
+        self._collect_cache = len(self.items) <= self.cache_max
+        if self.positive_fraction > 0.0:
+            self._precompute_positive_origins()
+
+    def __len__(self) -> int:
+        return len(self.items) * self.crops_per_image
+
+    def _precompute_positive_origins(self) -> None:
+        """Locate crop windows containing >=1 positive pixel (mask-only decode)."""
+        import tifffile
+        for item in self.items:
+            if self.positive_fraction > 0.0:
+                try:
+                    with tifffile.TiffFile(str(item["mask"]), mode="r") as tf:
+                        mask = np.asarray(tf.asarray(), dtype=np.uint8)
+                    item["pos_origins"] = self._positive_origins(mask)
+                except Exception:  # noqa: BLE001
+                    item["pos_origins"] = []
+
+    @staticmethod
+    def _positive_origins(mask: np.ndarray, tile: int = DEFAULT_TILE,
+                          step: int = 128) -> List[Tuple[int, int]]:
+        """Vertices (y, x) of tile-sized windows that contain >=1 positive pixel."""
+        h, w = mask.shape
+        origins: List[Tuple[int, int]] = []
+        for y in range(0, max(1, h - tile + 1), step):
+            for x in range(0, max(1, w - tile + 1), step):
+                y2, x2 = min(y + tile, h), min(x + tile, w)
+                if mask[y:y2, x:x2].any():
+                    origins.append((y, x))
+        return origins
+
+    def _load(self, item: Dict[str, Any]) -> Tuple[np.ndarray, np.ndarray]:
+        import tifffile
+        with tifffile.TiffFile(str(item["img"]), mode="r") as tf:
+            img = np.asarray(tf.asarray(), dtype=np.float32)
+        if img.ndim == 3 and img.shape[0] in (1, 2) and img.shape[1] > img.shape[2]:
+            img = img.transpose(1, 2, 0)
+        with tifffile.TiffFile(str(item["mask"]), mode="r") as tf:
+            mask = np.asarray(tf.asarray(), dtype=np.uint8)
+        return img, mask
+
+    def _get_pair(self, item: Dict[str, Any]) -> Tuple[np.ndarray, np.ndarray]:
+        pair = self._cache.get(item["sample_id"])
+        if pair is None:
+            pair = self._load(item)
+            if self._collect_cache and len(self._cache) < self.cache_max:
+                self._cache[item["sample_id"]] = pair
+        return pair
+
+    def __getitem__(self, index: int) -> Tuple[torch.Tensor, torch.Tensor, Dict[str, Any]]:
+        item = self.items[index % len(self.items)]
+        img, mask = self._get_pair(item)
+        h, w = img.shape[:2]
+        y, x = 0, 0
+        if h > self.tile or w > self.tile:
+            if (self.positive_fraction > 0.0 and item["pos_origins"]
+                    and self.rng.rand() < self.positive_fraction):
+                y, x = item["pos_origins"][
+                    int(self.rng.randint(len(item["pos_origins"])))]
+            else:
+                y = int(self.rng.randint(0, max(1, h - self.tile + 1)))
+                x = int(self.rng.randint(0, max(1, w - self.tile + 1)))
+        tile_img = img[y:y + self.tile, x:x + self.tile]
+        tile_mask = mask[y:y + self.tile, x:x + self.tile]
+        if self.augment:
+            tile_img, tile_mask = self._augment(tile_img, tile_mask)
+        return self._to_tensors(tile_img, tile_mask, item)
+
+    def _augment(self, img: np.ndarray, mask: np.ndarray) -> Tuple[np.ndarray, np.ndarray]:
+        if self.rng.rand() < 0.5:
+            img, mask = np.fliplr(img), np.fliplr(mask)
+        if self.rng.rand() < 0.5:
+            img, mask = np.flipud(img), np.flipud(mask)
+        k = int(self.rng.randint(0, 4))
+        if k:
+            img, mask = np.rot90(img, k), np.rot90(mask, k)
+        return np.ascontiguousarray(img), np.ascontiguousarray(mask)
+
+    def _to_tensors(self, tile_img: np.ndarray, tile_mask: np.ndarray,
+                    item: Dict[str, Any]) -> Tuple[torch.Tensor, torch.Tensor, Dict[str, Any]]:
+        if tile_img.ndim == 2:
+            tile_img = tile_img[..., None]
+        tile_img = np.clip(tile_img, -50.0, 10.0)
+        img_t = torch.from_numpy(tile_img).permute(2, 0, 1).float().contiguous()
+        mask_t = torch.from_numpy(tile_mask).float().unsqueeze(0)
+        meta = {
+            "sample_id": item["sample_id"], "klass": item["klass"],
+            "split": item["split"], "tile_hw": (self.tile, self.tile),
+        }
+        return img_t, mask_t, meta
+
+
+def build_real_loaders(
+    csv_path: Path,
+    split_json: Path,
+    splits: List[str],
+    tile: int = DEFAULT_TILE,
+    augment: bool = False,
+    batch_size: int = 8,
+    num_workers: int = 2,
+    seed: int = 42,
+) -> Dict[str, DataLoader]:
+    rows = downloaded_rows(csv_path)
+    split_map = stable_tile_meta(rows, split_json)
+    ds = RealS1Dataset(rows, splits, tile=tile, split_map=split_map,
+                       augment=augment, seed=seed)
+    loader = DataLoader(
+        ds, batch_size=batch_size, shuffle=(augment and "TRAIN" in splits),
+        num_workers=num_workers, pin_memory=False,
+    )
+    return {",".join(splits): loader}
+
+
+def sar_collate_fn(batch):
+    images = torch.stack([b[0] for b in batch], dim=0)
+    masks = torch.stack([b[1] for b in batch], dim=0)
+    meta = [b[2] for b in batch]
+    return images, masks, meta

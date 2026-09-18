@@ -81,3 +81,12 @@ Thumbs.db
 # Build / temp
 build/
 *.tsbuildinfo
+
+# MARINeX REAL data foundation (Phase: real-world data)
+# Large datasets MUST live OUTSIDE the repo ($MARINEX_DATA_ROOT, default <home>/marinex_data)
+marinex_data/
+.marinex_data/
+# Generated real-data audits / inspections / QA panels (reproducible via scripts)
+artifacts/
+!artifacts/.gitkeep
+data/splits/*_real*.json.tmp

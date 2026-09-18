@@ -1,0 +1,13 @@
+{
+  "device": "cpu",
+  "cuda_available": false,
+  "gpu_count": 0,
+  "gpu_names": [],
+  "torch_version": "2.14.0+cpu",
+  "python_version": "3.13.3",
+  "platform": "Windows-11-10.0.26200-SP0",
+  "python": "3.13.3",
+  "numpy": "2.2.0",
+  "ram_gb": 15.2,
+  "disk_free_gb": 6.2
+}

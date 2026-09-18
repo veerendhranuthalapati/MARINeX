@@ -1,0 +1,31 @@
+{
+  "dataset_id": "sentinel1-oilspill-real-v1",
+  "dataset_name": "Sentinel-1 Oil Spill Real (Zenodo part I + II + III)",
+  "source": "Zenodo records 10.5281/zenodo.8346860 (Part I, 1200 oil),\n10.5281/zenodo.8253899 (Part II, 685 no-oil + 685 look-alike),\n10.5281/zenodo.13761290 (Part III, locked test, 150 per class).\nCollection published for Marine Pollution Bulletin 2024 (10.1016/j.marpolbul.2024.116549).\n",
+  "license": "CC-BY (Zenodo); see record metadata",
+  "version": "1.0.0",
+  "provider": "remote",
+  "local_path": null,
+  "remote_uri": "https://zenodo.org/api/records/8346860,\nhttps://zenodo.org/api/records/8253899,\nhttps://zenodo.org/api/records/13761290\n",
+  "channels": [
+    "VV",
+    "VH"
+  ],
+  "resolution_m": 10.0,
+  "resolution_px": 2048,
+  "geographic_coverage": "global oil-spill image collection (specific coords not published)",
+  "temporal_coverage": "as-published collection (see record metadata)",
+  "labels": {
+    "0": "background",
+    "1": "oil-slick-like SAR foreground (oil class masks)",
+    "no_oil": "all-zero masks by design",
+    "lookalike": "all-zero masks by design (negative foreground)"
+  },
+  "split_path": "data/splits/real_s1_v1_split.json",
+  "n_samples": 2570,
+  "n_files": null,
+  "size_bytes": null,
+  "checksum": null,
+  "status": "remote",
+  "notes": "REAL_S1_V1 pilot tier: the manifest (data/manifests/REAL_S1_V1.csv) lists every\narchive member; only the deterministic first-K pilot is downloaded locally.\nSplit is group-aware at image-product level; Part III is LOCKED_TEST."
+}

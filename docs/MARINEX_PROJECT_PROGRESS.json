@@ -1,0 +1,145 @@
+{
+  "document": "MARINEX_PROJECT_PROGRESS",
+  "schema": "1.0",
+  "audit": {
+    "date": "2026-09-17",
+    "operator": "research + documentation agent (Read/Glob/Grep/WebSearch/Bash 5.1, read-only sweep)",
+    "host": "Windows PowerShell 5.1; repo C:\\Users\\veere\\Desktop\\MARINeX",
+    "python": "3.13.3",
+    "torch": "2.14.0+cpu",
+    "device": "cpu (cuda_available False, 16 cores)",
+    "completion_estimate": null,
+    "completion_estimate_note": "RELIABILITY: a single completion %% for this repo is NOT reliable and must be discarded. Use per-subsystem status. Rough felt overall ~55-60%% (dominated by finished synthetic campaign; real training not started)."
+  },
+  "git": {
+    "branch": "main",
+    "head": "71269a7",
+    "head_message": "MARINeX: add project status handoff document (SIH26143)",
+    "uncommitted_changes": 24,
+    "uncommitted_scope": "REAL_S1_V1 real-data foundation (ml/data/real, scripts, data/manifests+splits+pairs, docs/REAL_*, experiments/, configs/, .gitignore, test fixtures)",
+    "tracked_files": 775,
+    "no_binaries_tracked": true,
+    "history": ["71269a7", "29771ed", "d681f33", "9698eb6", "6294b78", "8f5a18d", "f764d88", "59e46df"]
+  },
+  "components": {
+    "dataset": {
+      "status": "VERIFIED_COMPLETE_PILOT_SCALE",
+      "manifest_rows": 3020,
+      "manifest_classes": {"oil": 1200, "no_oil": 685, "lookalike": 685, "locked_test": 450},
+      "locked_test_policy": "Part III (10.5281/zenodo.13761290) is LOCKED_TEST; never used for fitting/tuning/calibration",
+      "verified_on_disk": {"images": 36, "masks": 36, "valid_pairs": 36, "invalid_pairs": 0},
+      "image_shape": "2048x2048 float32 (VV, VH)",
+      "oil_mask_foreground_fraction": {"mean": 0.010768, "min": 0.001925, "max": 0.023973},
+      "no_oil_and_lookalike_masks": "all-zeros by design",
+      "source": "Zenodo Parts I/II/III via HTTP Range 7z subset (ml/data/real/zenodo.py)",
+      "georeferenced": false,
+      "full_corpus": "NOT downloaded locally; image archives md5 not_downloaded"
+    },
+    "ml": {
+      "status": "IMPLEMENTED_VALIDATED_SYNTHETIC_ONLY",
+      "training_entrypoint": "ml/train.py (synthetic); scripts/real_s1_train.py (real, written, NEVER executed)",
+      "real_training_metrics": "NOT YET MEASURED",
+      "real_runs_dir": "experiments/runs/ (does not exist yet)",
+      "models": {
+        "frozen": ["models/best_model/marinex_unet_v1.pt (31.1 MB)", "models/best_model/marinex_segformer_v1.pt (6.4 MB)", "models/best_model/marinex_lookalike_classifier_v1.pt (1.7 MB)"],
+        "production_metadata": "models/production/metadata.json",
+        "campaign": "23 .pt + 23 .done (synthetic, frozen)"
+      }
+    },
+    "evaluation": {
+      "status": "IMPLEMENTED_AND_MEASURED_ON_SYNTHETIC",
+      "metrics_module": "ml/evaluation/metrics.py (single-source IoU/Dice/P/R/FPR/FNR/BalancedAcc, PR/ROC AUC)",
+      "synthetic_frozen": {
+        "selected": "unet (VV_VH_DIFF, bce_dice) threshold 0.70, T=0.2262389063835144",
+        "test_iou": 0.8857,
+        "test_dice": 0.9394,
+        "precision": 0.908,
+        "recall": 0.9731,
+        "fpr": 0.0041,
+        "object_f1": 0.7901,
+        "ece": {"raw": 0.1734818522625119, "calibrated": 0.004552382889677097},
+        "brier": {"raw": 0.032959134585368574, "calibrated": 0.0024662308142655793}
+      },
+      "real_metrics": "NOT YET MEASURED"
+    },
+    "explainability": {
+      "status": "IMPLEMENTED_VALIDATED_SYNTHETIC",
+      "methods": ["occlusion", "gradcam"],
+      "implementation": "ml/explainability/methods.py, backend detection/explainability.py, frontend ExplainabilityPage.tsx",
+      "validation": "docs/ML_EXPLAINABILITY_VALIDATION.md (synthetic)"
+    },
+    "gis": {
+      "status": "PARTIAL",
+      "geometry_utils": "backend/app/utils/geo.py (haversine, convex hull GeoJSON) - tests pass",
+      "postgis": "NOT VERIFIED (Docker offline; USE_POSTGIS=false; SQLite active)",
+      "real_data_crs": "none - do not emit invented coordinates",
+      "geojson_export": "ml/inference/geojson_export.py (synthetic)"
+    },
+    "drift": {
+      "status": "IMPLEMENTED_BASE_VALIDATED_SYNTHETIC",
+      "engine": "Lagrangian Monte-Carlo (backend/app/services/drift/service.py) - OpenDrift/OpenOil NOT installed (ABC only)",
+      "validation_artifacts": ["reports/drift_sanity_results.json", "reports/drift_sensitivity.csv"],
+      "open_drift_verified": false
+    },
+    "ais": {
+      "status": "IMPLEMENTED_SYNTHETIC_DEMO_SCALE",
+      "engines": ["ml/ais/", "backend providers mock_provider + csv_provider"],
+      "validation_reports": ["reports/ais_quality_report.md", "reports/ais_benchmark.json", "reports/ais_trajectory_validation.json"],
+      "duckdb": "data/processed/ais/ais_query.duckdb + 1 demo parquet partition",
+      "marine_cadastre_day_archive": "NOT present on host (plan in docs/MARINECADASTRE_AIS.md)"
+    },
+    "backend": {
+      "status": "VERIFIED",
+      "framework": "FastAPI",
+      "routers": 18,
+      "router_names": ["ais", "attribution", "demo", "detection", "drift", "environment", "evidence", "explainability", "health", "incidents", "investigations", "jobs", "ml", "reports", "scenes", "slicks", "vessels", "router"],
+      "tests": 35,
+      "tests_command": "& \".venv\\Scripts\\python.exe\" -m pytest backend\\tests -q",
+      "db": "sqlite marinex.db (default); Postgres/PostGIS unverified"
+    },
+    "frontend": {
+      "status": "IMPLEMENTED (build PASS documented, not re-run this audit)",
+      "stack": "Vite + React 18 + TypeScript + Tailwind + MapLibre + Recharts + Zustand + axios",
+      "pages": ["Dashboard", "Detection", "Scenes", "Candidates", "Investigation", "EvidenceGraph", "Explainability", "Model Intelligence", "AIS Analysis", "Drift", "Reports", "Settings"],
+      "build_command": "npm run build (tsc && vite build)"
+    },
+    "infrastructure": {
+      "status": "BLOCKED_LIGHT",
+      "docker_compose": "db/backend/frontend defined; daemon OFFLINE - NOT verified",
+      "postgres_postgis": "offline/unverified",
+      "data_root": "C:\\Users\\veere\\marinex_data",
+      "fence_file": "C:\\Users\\veere\\marinex_data\\manifests\\acquisition_fence.json",
+      "disk_free_gb_approx": 8
+    }
+  },
+  "splits": {
+    "synthetic": {"train": 80, "val": 20, "test": 20, "leakage": "group-aware PASS"},
+    "real": {"train": 1798, "val": 386, "test": 386, "locked_test": 450, "seed": 42, "strategy": "group_aware_parent_scene"},
+    "real_class_counts": {"train": {"oil": 851, "lookalike": 478, "no_oil": 469}, "locked_test": {"oil": 150, "lookalike": 150, "no_oil": 150}},
+    "downloaded_pilot": {"train": 26, "val": 7, "test": 3},
+    "leakage_audit": "PASS (artifacts/real_s1/REAL_S1_V1_LEAKAGE_AUDIT.md)",
+    "consumption": "split JSON keys lowercase; consumers normalize to UPPERCASE"
+  },
+  "experiments": {
+    "completed": ["synthetic campaign (frozen UNet winner)", "temperature scaling + threshold 0.70", "multi-seed (42/123/999)", "robustness (7 conditions)", "cross-dataset external", "hard-negative retrain", "two-stage SegFormer+Lookalike", "REAL pilot pipeline (manifest->verify->validate->inspect->split->audit->reports)"],
+    "pending": ["REAL tiny-overfit (RECOMMENDED NEXT)", "REAL baseline UNet", "REAL explainability", "REAL robustness", "full-corpus Colab campaign"],
+    "recommended_next": {
+      "name": "Real-data TINY OVERFIT",
+      "command": "& \".venv\\Scripts\\python.exe\" scripts\\real_s1_train.py --stage tiny --epochs 25 --crops 16",
+      "expectation": "approx 1.0 train IoU/Dice sanity bound",
+      "do_not_start_in_this_audit": true
+    }
+  },
+  "tests": {
+    "ml": {"count": 26, "command": "& \".venv\\Scripts\\python.exe\" -m pytest ml\\tests -q"},
+    "backend": {"count": 35, "command": "& \".venv\\Scripts\\python.exe\" -m pytest backend\\tests -q"},
+    "frontend": "documented PASS (QUALITY_GATE); not re-run",
+    "quality_gate": "42/42 documented"
+  },
+  "blockers": ["No GPU (CPU only)", "Disk ~8GB free (full corpus cannot be extracted here)", "Docker/PostGIS offline (unverified)", "MarineCadastre AIS day-archive absent", "notebooks/ dir absent (Colab orchestration pending)"],
+  "tech_debt": ["AGENTS.md references ml/training/train.py and configs/training/unet.yaml - neither exists", "split JSON lowercase vs UPPERCASE normalization not test-gated", "full-mask first extraction attempt hit disk-full (recovered; subset extraction now used)", "CURRENT_STATE.md / DATASETS.md / DATA_ARCHITECTURE.md stale vs real pipeline"],
+  "achievements": ["Frozen synthetic UNet campaign with calibration/robustness/cross-dataset reports (CPU-measured)", "42/42 quality-gate items", "REAL_S1_V1 foundation: 3020-row manifest, 36/36 verified pairs, group-aware split, leakage PASS, inspection+validation reports", "RealS1Dataset, real_s1_train pipeline script, updated test fixtures", "Backend 35/35 + ML 26/26 verified"],
+  "do_not_touch": ["models/best_model/* and models/production/metadata.json", "models/campaign/* (synthetic frozen)", "committed synthetic PNG dataset collections", "reported synthetic benchmark numbers, threshold 0.70, T=0.2262389063835144"],
+  "do_not_redo": ["real S1 metadata full sweep + 36-pilot fetch (idempotent)", "manifest build (3020 rows)", "verify/validate/inspect/split/audit for pilot", "synthetic campaign (frozen)"],
+  "next_actions": ["commit the 24-file real-data foundation after go-ahead (single PR)", "fix stale AGENTS.md train/config references", "run REAL tiny-overfit in next session and record metrics", "keep Docker/PostGIS status RED until daemon verified", "align CURRENT_STATE.md/DATASETS.md/DATA_ARCHITECTURE.md with real pipeline"]
+}

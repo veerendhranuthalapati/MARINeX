@@ -1,0 +1,13 @@
+{
+  "git_commit": "71269a7becc88c409a096d1bedcf21e85798793e",
+  "git_dirty": true,
+  "device": {
+    "device": "cpu",
+    "cuda_available": false,
+    "gpu_count": 0,
+    "gpu_names": [],
+    "torch_version": "2.14.0+cpu",
+    "python_version": "3.13.3"
+  },
+  "timestamp": "2026-09-17T19:43:48.356902+00:00"
+}
