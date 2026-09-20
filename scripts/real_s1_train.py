@@ -54,7 +54,8 @@ from torch.amp import autocast, GradScaler
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from ml.data.real import scene, storage
-from ml.data.real.dataset import RealS1Dataset, available_rows, tile_coords
+from ml.data.real.dataset import (RealS1Dataset, available_rows, load_npz_member,
+                                  tile_coords, normalize_raster)
 from ml.evaluation.metrics import compute_pixel_metrics
 from ml.models.registry import build_model
 
@@ -151,16 +152,16 @@ def _load_pair(r):
     import tifffile
     try:
         if str(r.image_abs_path).endswith(".npz"):
-            with np.load(r.image_abs_path, allow_pickle=False) as z:
-                return (np.asarray(z["img"], dtype=np.float32),
-                        np.asarray(z["mask"], dtype=np.uint8))
-        with tifffile.TiffFile(r.image_abs_path, mode="r") as tf:
-            img = np.asarray(tf.asarray(), dtype=np.float32)
-        if img.ndim == 3 and img.shape[0] in (1, 2) and img.shape[1] > img.shape[2]:
-            img = img.transpose(1, 2, 0)
-        with tifffile.TiffFile(storage.abspath(r.mask_rel_path), mode="r") as tf:
-            mask = np.asarray(tf.asarray(), dtype=np.uint8)
-        return img, mask
+            img = load_npz_member(r.image_abs_path, "img.npy", dtype=np.float32)
+            mask = load_npz_member(r.image_abs_path, "mask.npy", dtype=np.uint8)
+        else:
+            with tifffile.TiffFile(r.image_abs_path, mode="r") as tf:
+                img = np.asarray(tf.asarray(), dtype=np.float32)
+            if img.ndim == 3 and img.shape[0] in (1, 2) and img.shape[1] > img.shape[2]:
+                img = img.transpose(1, 2, 0)
+            with tifffile.TiffFile(storage.abspath(r.mask_rel_path), mode="r") as tf:
+                mask = np.asarray(tf.asarray(), dtype=np.uint8)
+        return normalize_raster(img), mask
     except Exception:  # noqa: BLE001
         return None, None
 
@@ -305,15 +306,25 @@ def _pick_tiny_scenes(rows, n: int):
 
 
 def _compute_pos_weight(rows) -> float:
-    """Classic BCE pos_weight = negative/positive pixels, TRAIN masks only."""
-    tp, tn = 0, 0
+    """Classic BCE pos_weight = negative/positive pixels, TRAIN masks only.
+
+    Uses recorded manifest statistics (positive_pixels + width*height) so no
+    full NPZ/TIFF decode scan is required for REAL_S1_V1 (manifest complete).
+    Matches dataset_report's per-row semantics exactly. Falls back to decoding
+    only for legacy/incomplete rows where positive_pixels is missing.
+    """
+    tp = tn = 0
     for r in rows:
-        _, mask = _load_pair(r)
-        if mask is None:
-            continue
-        n = int((mask > 0).sum())
+        n = int(r.positive_pixels) if r.positive_pixels is not None else None
+        if n is None:  # recorded column missing => bounded decode fallback
+            _, mask = _load_pair(r)
+            if mask is None:
+                continue
+            n = int((mask > 0).sum())
+            tn += mask.size - n
+        else:
+            tn += int((r.width or 0) * (r.height or 0)) - n
         tp += n
-        tn += mask.size - n
     if tp == 0:
         return 0.0
     return tn / tp
@@ -415,37 +426,50 @@ def dataset_report(rows, split_map, split_data: dict) -> dict:
 # --------------------------------------------------------------------------- #
 def measure_max_batch(model, tile: int, device: str, max_batch: int = 64,
                       trials: int = 2) -> int:
-    """Largest per-step batch that completes forward+backward (CUDA only)."""
+    """Largest per-step batch that completes forward+backward (CUDA only).
+
+    The probe runs forward/loss/backward + optimizer.step() on the model it is
+    given; weights are snapshot before and restored after so the caller's model
+    begins training from identical initial weights regardless of the probe.
+    """
     if device == "cpu":
         return min(max_batch, 16)
+    _pre = {k: v.detach().clone().to("cpu", copy=True)
+            for k, v in model.state_dict().items()}
     model.train()
-    for cand in (max_batch, max_batch // 2, max_batch // 4, 8, 4, 2):
-        if cand < 1:
-            break
-        ok = True
-        for _ in range(trials):
-            try:
-                x = torch.randn(cand, 2, tile, tile, device=device)
-                y = torch.zeros(cand, 1, tile, tile, device=device)
-                opt = torch.optim.AdamW(model.parameters(), lr=1e-4)
-                opt.zero_grad()
-                loss = BCEWithDiceLoss()(model(x), y)
-                loss.backward()
-                opt.step()
-                torch.cuda.empty_cache()
-            except torch.cuda.OutOfMemoryError:  # type: ignore[attr-defined]
-                torch.cuda.empty_cache()
-                ok = False
+    try:
+        for cand in (max_batch, max_batch // 2, max_batch // 4, 8, 4, 2):
+            if cand < 1:
                 break
-            except RuntimeError as exc:
-                if "out of memory" not in str(exc).lower():
-                    raise
-                torch.cuda.empty_cache()
-                ok = False
-                break
-        if ok:
-            return cand
-    return 1
+            ok = True
+            for _ in range(trials):
+                try:
+                    x = torch.randn(cand, 2, tile, tile, device=device)
+                    y = torch.zeros(cand, 1, tile, tile, device=device)
+                    opt = torch.optim.AdamW(model.parameters(), lr=1e-4)
+                    opt.zero_grad()
+                    loss = BCEWithDiceLoss()(model(x), y)
+                    loss.backward()
+                    opt.step()
+                    torch.cuda.empty_cache()
+                except torch.cuda.OutOfMemoryError:  # type: ignore[attr-defined]
+                    torch.cuda.empty_cache()
+                    ok = False
+                    break
+                except RuntimeError as exc:
+                    if "out of memory" not in str(exc).lower():
+                        raise
+                    torch.cuda.empty_cache()
+                    ok = False
+                    break
+            if ok:
+                return cand
+        return 1
+    finally:
+        with torch.no_grad():
+            for k, v in model.state_dict().items():
+                v.copy_(_pre[k])
+        del _pre
 
 
 def resolve_batch_size(requested: int, measured_max: int, accum_override: int):
@@ -649,6 +673,11 @@ def train_experiment(args, rows, split_map, split_data) -> Path:
     val_rows = [r for r in rows if split_map.get(r.sample_id) == "VAL"]
     if args.tiny:
         train_rows = _pick_tiny_scenes(train_rows, args.tiny_scenes)
+        # Tiny gate must not evaluate the full 386-scene VAL every epoch:
+        # use a small deterministic VAL subset for the smoke gate. The official
+        # VAL split file is untouched; full 386-scene VAL remains for real runs.
+        val_rows = _pick_tiny_scenes(sorted(val_rows, key=lambda x: x.sample_id),
+                                     args.tiny_val_scenes)
     if args.train_images > 0:
         train_rows = _pick_oil_positives(train_rows, args.train_images)
 
@@ -729,6 +758,11 @@ def train_experiment(args, rows, split_map, split_data) -> Path:
     torch.manual_seed(args.seed)
     model = build_model("unet", in_channels=2, num_classes=1,
                         base_features=exp.cfg["model"]["base_features"]).to(dev["device"])
+    # measure_max_batch() runs forward/loss/backward + optimizer.step() on the
+    # model it is given, which MUTATES weights. Snapshot now so the production
+    # model starts training from identical initial weights after the probe.
+    _pre_probe_weights = {k: v.detach().clone().to("cpu", copy=True)
+                          for k, v in model.state_dict().items()}
     pos_weight = exp.cfg["pos_weight"]
     loss_fn = BCEWithDiceLoss(pos_weight=pos_weight).to(dev["device"])
     opt = torch.optim.AdamW(model.parameters(), lr=exp.cfg["lr"], weight_decay=1e-4)
@@ -744,6 +778,10 @@ def train_experiment(args, rows, split_map, split_data) -> Path:
                                      max_batch=max(8, int(exp.cfg["batch_size"]) * 2))
         per_step, accum = resolve_batch_size(int(exp.cfg["batch_size"]), measured,
                                              int(exp.cfg["grad_accumulation"]))
+        with torch.no_grad():
+            for k, v in model.state_dict().items():
+                v.copy_(_pre_probe_weights[k])
+        del _pre_probe_weights
         exp.cfg["batch_size"] = per_step
         exp.cfg["grad_accumulation"] = accum
         exp.cfg["effective_batch_size"] = per_step * accum
@@ -792,6 +830,10 @@ def train_experiment(args, rows, split_map, split_data) -> Path:
             json.dumps(sel, indent=2, sort_keys=True), encoding="utf-8")
         exp.log("tiny subset sample_ids recorded: %d rows" % len(train_rows))
 
+    if args.diagnostic_npz_scan:
+        return _run_npz_scan_diagnostic(
+            train_rows, val_rows, split_map, cache_dir=None, args=args)
+
     ds = RealS1Dataset(train_rows, ["TRAIN"], split_map=split_map, augment=True,
                        crops_per_image=exp.cfg["crops_per_image"],
                        positive_fraction=float(exp.cfg["positive_fraction"]),
@@ -799,9 +841,21 @@ def train_experiment(args, rows, split_map, split_data) -> Path:
     loader = torch.utils.data.DataLoader(ds, batch_size=per_step, shuffle=True,
                                          num_workers=args.workers)
 
+    if os.environ.get("MARINEX_CONSTRUCT_ONLY") == "1":
+        print("\n[CONSTRUCT_ONLY] dataset items=%d  collected_cache=%s  "
+              "loader workers=%d"
+              % (len(ds.items), ds._collect_cache, loader.num_workers), flush=True)
+        return exp.path("")
+
     if args.diagnostic_one_batch:
         return _run_one_batch_diagnostic(
             exp=exp, ds=ds, loader=loader, model=model, loss_fn=loss_fn,
+            opt=opt, scaler=scaler, use_amp=use_amp, per_step=per_step,
+            dev=dev, rows=train_rows, split_map=split_map)
+
+    if args.diagnostic_train_then_eval:
+        return _run_train_then_eval_diagnostic(
+            exp=exp, loader=loader, model=model, loss_fn=loss_fn,
             opt=opt, scaler=scaler, use_amp=use_amp, per_step=per_step,
             dev=dev, rows=train_rows, split_map=split_map)
 
@@ -944,6 +998,303 @@ def train_experiment(args, rows, split_map, split_data) -> Path:
                best_scan["threshold"]))
     exp.close()
     return exp.dir
+
+
+def _run_npz_scan_diagnostic(train_rows, val_rows, split_map, cache_dir, args):
+    """TEMP bounded diagnostic: replay the dataset-construction mask-decode
+    scan in the production RealS1Dataset order (precompute_positive_origins),
+    one row at a time, decoding through the production _load_pair() path, with
+    a zipfile testzip/namelist inspection before each np.load.
+
+    Prints index / sample_id / cache path / members+sizes / shape / dtype /
+    finite status / elapsed, then stops at the first failed decode; a native
+    access violation would make this process die with the LAST printed line
+    identifying the offending row. Rows are walked in blocks of 16 in the
+    exact production constructor order so any AV is found with block
+    narrowing and reported. No GPU/model/epochs.
+    """
+    import faulthandler
+    import gc
+    import time as _time
+    from zipfile import ZipFile
+
+    def _res():
+        try:
+            import psutil
+            p = psutil.Process()
+            m = p.memory_info()
+            h = p.num_handles() if hasattr(p, "num_handles") else -1
+            return "rss_mb=%.1f handles=%d" % (m.rss / 1048576.0, h)
+        except Exception as exc:  # noqa: BLE001
+            return "res-unavailable: %r" % (exc,)
+
+    faulthandler.dump_traceback_later(15, repeat=True)
+
+    print("=== NPZ SCAN (dataset-construction precompute replay) ===")
+    print("TRAIN rows=%d  VAL rows=%d  cache_dir=%s"
+          % (len(train_rows), len(val_rows), cache_dir))
+    print("production ordering: RealS1Dataset.__init__ iterates train_rows "
+          "in the exact order given by main() (TRAIN subset of available_rows) "
+          "and, when positive_fraction>0, np.loads each row's mask member.\n")
+
+    # step 1: the exact first 16 rows for --tiny and for the production chain
+    tiny16 = _pick_tiny_scenes(sorted(train_rows, key=lambda x: x.sample_id),
+                               args.tiny_scenes)
+    print("=== first 16 TRAIN rows: --tiny (deterministic) ===")
+    for j, r in enumerate(tiny16[:16], 1):
+        print("  %2d %s  klass=%s  path=%s" % (j, r.sample_id, r.klass,
+                                               r.image_abs_path), flush=True)
+    print("\n=== first 16 TRAIN rows: production chained diagnostic "
+          "(constructor/dataset order) ===")
+    for j, r in enumerate(train_rows[:16], 1):
+        print("  %2d %s  klass=%s  path=%s" % (j, r.sample_id, r.klass,
+                                               r.image_abs_path), flush=True)
+    print("", flush=True)
+
+    def _report(row, idx):
+        path = str(row.image_abs_path)
+        names_sizes = ""
+        try:
+            with ZipFile(path) as zf:
+                bad = zf.testzip()
+                names = zf.namelist()
+                sizes = {n: (zf.getinfo(n).file_size, zf.getinfo(n).compress_size)
+                         for n in names}
+                names_sizes = "testzip=%r members=%s" % (bad, sizes)
+        except Exception as exc:  # noqa: BLE001
+            names_sizes = "zip-inspect-fail: %r" % (exc,)
+        print("  [zip] %s" % names_sizes, flush=True)
+        t0 = _time.time()
+        img, mask = _load_pair(row)
+        dt = _time.time() - t0
+        if img is None:
+            print("  row %d %s DECODE_FAIL status=FAIL elapsed=%.3fs\n"
+                  "PER-ROW FAIL at %s" % (idx, row.sample_id, dt,
+                                          row.sample_id), flush=True)
+            return False
+        i_nan = int(np.isnan(img).sum()) if img.size else 0
+        i_inf = int(np.isinf(img).sum()) if img.size else 0
+        m_nan = int(np.isnan(mask).sum()) if mask.size else 0
+        print("  row %d %s img=%s dtype=%s finite(nan/inf)=%d/%d "
+              "mask=%s dtype=%s mask_nan=%d elapsed=%.3fs"
+              % (idx, row.sample_id, tuple(img.shape), img.dtype,
+                 i_nan, i_inf, tuple(mask.shape), mask.dtype, m_nan, dt),
+              flush=True)
+        return True
+
+    bad = None
+    ok = 0
+    block = 16
+    dts = []
+    for start in range(0, len(train_rows), block):
+        chunk = train_rows[start:start + block]
+        print("=== BLOCK %d-%d (row %d-%d / %d) === %s"
+              % (start + 1, start + len(chunk), start + 1,
+                 start + len(chunk), len(train_rows), _res()), flush=True)
+        for j, row in enumerate(chunk):
+            i = start + j
+            print("[%4d/%4d] %s path=%s" % (i + 1, len(train_rows),
+                                            row.sample_id, row.image_abs_path),
+                  flush=True)
+            t_i = _time.time()
+            r_ok = _report(row, i)
+            dts.append(_time.time() - t_i)
+            if len(dts) > 8:
+                dts.pop(0)
+            if not r_ok:
+                bad = row.sample_id
+                break
+            ok += 1
+            if _time.time() - t_i > 0.5:
+                print("  !! slow row %d dt=%.3fs recent8=%.3fs" % (
+                    i, _time.time() - t_i, max(dts)), flush=True)
+        if bad:
+            break
+        gc.collect()
+
+    if bad:
+        print("\nOFFENDING ROW IDENTIFIED: %s\n" % bad, flush=True)
+        return 2
+    print("\nall %d TRAIN rows decoded individually OK (no corrupt cache "
+          "entry found via single-read path). STOP scan here.\n" % ok,
+          flush=True)
+    gc.collect()
+    return 0
+
+
+def _run_train_then_eval_diagnostic(exp, loader, model, loss_fn, opt, scaler,
+                                    use_amp, per_step, dev, rows, split_map) -> Path:
+    """CHAINED bounded diagnostic: ONE REAL training batch, then production
+    evaluate_split on the SAME model instance at 1/2/8/16 TRAIN oil scenes.
+
+    Reuses the production objects and code paths exactly (no new model, no
+    checkpoint, no reconstruction): the model/optimizer/scaler/loss/loader come
+    from `main` verbatim; evaluation goes through the module-level production
+    `evaluate_split` (tile=256, CUDA) on the same instance immediately after the
+    single optimizer.step, with faulthandler armed (dump_traceback_later(15,
+    repeat=True), NEVER exit=True) and native crashes re-raised, never caught.
+
+    Prints PHASE sections + per-call (wall / tiles / peak allocated VRAM /
+    reserved / RSS / result shapes) and ends with exactly one of
+    CHAINED_TEST = PASS | FAIL | INCONCLUSIVE. STOPS after diagnosis (no epochs,
+    no tiny gate, no checkpoint, no validation gate).
+    """
+    import faulthandler
+    import gc
+    import json as _json
+    from datetime import datetime, timezone
+    from pathlib import Path
+
+    try:
+        import psutil
+    except Exception:  # noqa: BLE001
+        psutil = None
+
+    diag_id = str(exp.cfg.get("experiment_id", "rt_chained_final"))
+    diag_dir = Path("experiments/real_s1") / diag_id
+    diag_dir.mkdir(parents=True, exist_ok=True)
+
+    def mem_rss_mb() -> float:
+        if psutil is not None:
+            try:
+                return round(psutil.Process().memory_info().rss / 1048576.0, 1)
+            except Exception:  # noqa: BLE001
+                pass
+        return -1.0
+
+    ev = {
+        "diag_id": diag_id,
+        "started_utc": datetime.now(timezone.utc).isoformat(),
+        "torch": torch.__version__,
+        "cuda_available": torch.cuda.is_available(),
+        "gpu": (torch.cuda.get_device_name(0)
+                if torch.cuda.is_available() else None),
+        "use_amp": bool(use_amp),
+        "per_step": per_step,
+        "wall_seconds": 0.0,
+        "stages_seconds": {},
+        "eval_calls": [],
+        "exit": "INCONCLUSIVE",
+    }
+    t_start = time.time()
+
+    def stage(name: str) -> None:
+        ev["stages_seconds"][name] = round(time.time() - t_stage, 3)
+        print("  [%s] %.3fs rss_mb=%.1f"
+              % (name, ev["stages_seconds"][name], mem_rss_mb()))
+
+    print("device=%s torch=%s amp=%s\n" % (dev, torch.__version__, bool(use_amp)))
+    faulthandler.dump_traceback_later(15, repeat=True)
+
+    # ---- PHASE 1: ONE real training batch (production objects) -----------------
+    print("=== CHAINED TRAIN STEP ===")
+    t_stage = time.time()
+    batch = next(iter(loader))
+    stage("fetch_one_batch")
+    imgs, masks = batch[0], batch[1]
+    dev_id = dev["device"] if isinstance(dev, dict) else dev
+    imgs = imgs.to(dev_id)
+    masks = masks.to(dev_id)
+    print("  imgs=%s masks=%s" % (tuple(imgs.shape), tuple(masks.shape)))
+
+    t_stage = time.time()
+    with torch.autocast("cuda", enabled=bool(use_amp)):
+        logits = model(imgs)
+    stage("forward")
+    t_stage = time.time()
+    loss = loss_fn(logits, masks)
+    stage("loss")
+    t_stage = time.time()
+    scaler.scale(loss).backward()
+    stage("backward")
+    t_stage = time.time()
+    scaler.step(opt)
+    scaler.update()
+    if torch.cuda.is_available():
+        torch.cuda.synchronize()
+    stage("optimizer_step")
+    print("  loss=%.4f" % float(loss.item()))
+
+    # ---- PHASE 3: parameter health (immediately after optimizer step) ----------
+    print("\n=== SAME MODEL STATE ===")
+    bad_nan = bad_inf = 0
+    for name_p, p in model.named_parameters():
+        if p.dtype in (torch.float16, torch.bfloat16, torch.float32, torch.float64):
+            nan = bool(torch.isnan(p).any().item())
+            inf = bool(torch.isinf(p).any().item())
+            bad_nan += int(nan)
+            bad_inf += int(inf)
+    for name_b, b in model.named_buffers():
+        if b.dtype in (torch.float16, torch.bfloat16, torch.float32, torch.float64):
+            bad_nan += int(bool(torch.isnan(b).any().item()))
+            bad_inf += int(bool(torch.isinf(b).any().item()))
+    print("  params with NaN=%d  Inf=%d  amp=%s" % (bad_nan, bad_inf, bool(use_amp)))
+    for name_p, p in list(model.named_parameters())[:6]:
+        pf = p.float()
+        print("  %-24s dtype=%s dev=%s min=%.3e max=%.3e "
+              "mean=%.3e std=%.3e" % (name_p, p.dtype, p.device,
+                                      float(pf.min()), float(pf.max()),
+                                      float(pf.mean()), float(pf.std())))
+    if torch.cuda.is_available():
+        print("  CUDA alloc=%.1fMB reserved=%.1fMB peak=%.1fMB"
+              % (torch.cuda.memory_allocated(0) / 1048576.0,
+                 torch.cuda.memory_reserved(0) / 1048576.0,
+                 torch.cuda.max_memory_allocated(0) / 1048576.0))
+
+    # ---- PHASE 2: SAME instance -> production evaluate_split (1/2/8/16) --------
+    pool = _pick_oil_positives(sorted(rows, key=lambda x: x.sample_id), 16)
+    print("\nevaluate_split on SAME model instance (tile=256, TRAIN oil, "
+          "uncached images)\nn=%d pool scenes=%d\n" % (len(pool), len(pool)))
+    all_ok = True
+    results_all = []
+    for n_scenes in (1, 2, 8, 16):
+        sels = pool[:n_scenes]
+        t_call = time.time()
+        if torch.cuda.is_available():
+            torch.cuda.reset_peak_memory_stats(0)
+        try:
+            res = evaluate_split(model, sels, split_map, ["TRAIN"], tile=256,
+                                 device=dev_id)
+        except Exception as exc:  # noqa: BLE001
+            all_ok = False
+            print("=== EVAL %d === status=CALL_EXCEPTION %r" % (n_scenes, exc))
+            ev["eval_calls"].append({"n_scenes": n_scenes, "status": "EXCEPTION",
+                                     "error": repr(exc)})
+            break
+        if torch.cuda.is_available():
+            torch.cuda.synchronize()
+        wall = round(time.time() - t_call, 3)
+        peak = (round(torch.cuda.max_memory_allocated(0) / 1048576.0, 1)
+                if torch.cuda.is_available() else 0.0)
+        resv = (round(torch.cuda.memory_reserved(0) / 1048576.0, 1)
+                if torch.cuda.is_available() else 0.0)
+        shapes = [(tuple(r["probs"].shape), tuple(r["targets"].shape))
+                  for r in res]
+        print("=== EVAL %d === status=OK wall=%.2fs peak_vram=%.1fMB "
+              "reserved=%.1fMB rss=%.1fMB n_tiles_ipc=%d"
+              % (n_scenes, wall, peak, resv, mem_rss_mb(), sum(
+                  (np.prod(s[0]) // (exp.cfg.get("tile", 256) ** 2))
+                  for s in shapes if s[0])))
+        for j, (s_d, s_t) in enumerate(shapes):
+            print("   scene[%d] probs=%s targets=%s" % (j, s_d, s_t))
+        ev["eval_calls"].append({"n_scenes": n_scenes, "status": "OK",
+                                 "wall": wall, "peak_vram_mb": peak,
+                                 "reserved_mb": resv, "n_results": len(res)})
+        results_all.append((n_scenes, res))
+
+    verdict = "PASS" if (all_ok and len(results_all) == 4) else \
+        ("FAIL" if not all_ok else "INCONCLUSIVE")
+    ev["exit"] = verdict
+    ev["wall_seconds"] = round(time.time() - t_start, 3)
+    print("\nCHAINED_TEST = %s" % verdict)
+
+    try:
+        (diag_dir / "runtimes_chained.json").write_text(
+            _json.dumps(ev, indent=2, sort_keys=True), encoding="utf-8")
+    except Exception as exc:  # noqa: BLE001
+        print("[report-write-failed] %s" % exc)
+    gc.collect()
+    return diag_dir
 
 
 def _run_one_batch_diagnostic(exp, ds, loader, model, loss_fn, opt, scaler,
@@ -1108,6 +1459,23 @@ def main() -> int:
                          "backward/optimizer step with faulthandler armed and "
                          "each stage timed; write RUNTIME_DIAGNOSIS.md then STOP "
                          "(no epochs, no checkpoint, no validation gate)")
+    ap.add_argument("--diagnostic-train-then-eval", action="store_true",
+                    help="bounded PHASE1+PHASE2 diagnostic: ONE real training "
+                         "batch (production objects), then evaluate the SAME "
+                         "model instance through the production evaluate_split "
+                         "on 1/2/8/16 TRAIN oil scenes, per-call wall/VRAM/RSS/"
+                         "tiles; reports parameter NaN/Inf health; then STOP "
+                         "(no epochs, no checkpoint, no validation gate)")
+    ap.add_argument("--diagnostic-npz-scan", action="store_true",
+                    help="TEMP bounded diagnostic: replay the dataset-"
+                         "construction mask-decode scan (precompute path) over "
+                         "TRAIN rows in the exact constructor order, one row at "
+                         "a time, with zipfile testzip/namelist + sizes before "
+                         "each np.load via production _load_pair; prints "
+                         "index/sample_id/path/shape/dtype/finite/elapsed; "
+                         "stops at first failure so a native AV's last stdout "
+                         "line identifies the offending cache row; then STOP. "
+                         "No GPU/model/epochs.")
     ap.add_argument("--resume", action="store_true", help="resume from checkpoint_last.pt")
     ap.add_argument("--new", action="store_true",
                     help="force-start (refuses if a checkpoint exists)")
@@ -1132,6 +1500,9 @@ def main() -> int:
     ap.add_argument("--train-images", type=int, default=0,
                     help="0=all TRAIN; >0 first-N oil-positive TRAIN images (control)")
     ap.add_argument("--tiny-scenes", type=int, default=16)
+    ap.add_argument("--tiny-val-scenes", type=int, default=8,
+                    help="tiny gate uses a VAL subset of this many scenes "
+                         "(official VAL split file is not modified)")
     ap.add_argument("--amp", action="store_true", default=True,
                     help="AMP autocast+GradScaler on CUDA (CPU no-op)")
     ap.add_argument("--no-amp", dest="amp", action="store_false")

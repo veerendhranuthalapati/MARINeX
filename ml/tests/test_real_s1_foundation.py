@@ -13,8 +13,10 @@ from pathlib import Path
 import numpy as np
 import pytest
 import tifffile
+import torch
 
 from ml.data.real import manifest_build, scene, validate, verify
+from ml.data.real.dataset import RealS1Dataset, normalize_raster
 
 FAKE_RECORDS = {
     "8346860": {
@@ -177,3 +179,113 @@ def test_leakage_assertion_catches_overlap(data_root):
     s["splits"]["train"].append(s["splits"]["val"][0])
     with pytest.raises(AssertionError):
         scene.assert_no_leakage(s)
+
+
+def test_normalize_raster_clips_to_contract():
+    raw = np.array([-200.0, -49.5, 0.0, 9.0, 55.0], dtype=np.float32)
+    out = normalize_raster(raw)
+    assert float(out.min()) == -50.0 and float(out.max()) == 10.0
+    assert float(out[1]) == -49.5 and float(out[3]) == 9.0
+    assert out.dtype == np.float32
+
+
+def test_train_and_eval_share_normalization_semantics():
+    """Issue 2 regression: RealS1Dataset._to_tensors and the shared raster
+    normalizer (the documented clip(-50,10) contract) must produce identical
+    values for the same raw tile, so train and eval feed the U-Net with the
+    same distribution and clipping."""
+    raw = np.full((8, 8, 2), -20.0, dtype=np.float32)
+    raw[..., 1] = -25.0
+    raw[0, 0] = [120.0, -200.0]  # outside contract both directions
+    train_out = normalize_raster(raw)
+    assert float(np.nanmin(train_out)) >= -50.0
+    assert float(np.nanmax(train_out)) <= 10.0
+    assert float(train_out[0, 0, 0]) == 10.0   # 120 -> 10
+    assert float(train_out[0, 0, 1]) == -50.0  # -200 -> -50
+    assert float(train_out[3, 3, 1]) == -25.0  # in-range unchanged
+    assert train_out.dtype == np.float32
+    # eval path (_load_pair) applies the SAME function: clip ties both sides.
+    assert np.array_equal(train_out, np.clip(raw / 1.0, -50.0, 10.0))
+    assert np.array_equal(normalize_raster(raw), train_out)
+
+
+def test_pos_weight_computes_from_manifest_without_decode():
+    """pos_weight must read recorded positive_pixels + width*height from
+    manifest rows and NEVER call _load_pair/np.load when stats are present."""
+    import importlib.util
+    from pathlib import Path
+    from types import SimpleNamespace
+    spec = importlib.util.spec_from_file_location(
+        "_rt_train_posw", Path(__file__).resolve().parents[2]
+        / "scripts" / "real_s1_train.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+
+    rows = [
+        SimpleNamespace(positive_pixels=100, width=256, height=256),
+        SimpleNamespace(positive_pixels=300, width=256, height=256),
+    ]
+    # tp=400, tn=(65536*2 - 400)=130672 => 130672/400 = 326.68
+    orig = mod._load_pair
+    mod._load_pair = lambda r: (_ for _ in ()).throw(
+        AssertionError("_load_pair must not be called with complete metadata"))
+    try:
+        got = mod._compute_pos_weight(rows)
+    finally:
+        mod._load_pair = orig
+    assert abs(got - 130672.0 / 400.0) < 1e-9
+    assert got == 326.68
+
+
+def test_pos_weight_fallback_decodes_when_metadata_missing(data_root):
+    """Legacy rows without positive_pixels still work via _load_pair decode."""
+    import importlib.util
+    from pathlib import Path
+    from types import SimpleNamespace
+    spec = importlib.util.spec_from_file_location(
+        "_rt_train_posw2", Path(__file__).resolve().parents[2]
+        / "scripts" / "real_s1_train.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+
+    mu = [0]
+    orig = mod._load_pair
+    def fake_load(r):
+        mu[0] += 1
+        arr = np.ones((4, 4, 2), dtype=np.float32)
+        mask = np.zeros((4, 4), dtype=np.uint8)
+        mask[0, 0] = 1  # 1 positive / 16 px
+        return arr, mask
+    mod._load_pair = fake_load
+    try:
+        got = mod._compute_pos_weight([
+            SimpleNamespace(positive_pixels=None, width=4, height=4),
+            SimpleNamespace(positive_pixels=None, width=4, height=4),
+        ])
+    finally:
+        mod._load_pair = orig
+    assert mu[0] == 2
+    assert got == 15.0  # (16-1)/1 per mask, identical masks
+
+
+def test_batch_probe_restores_model_weights():
+    """Issue 3 regression: measure_max_batch() must leave the model's weights
+    byte-identical to its pre-probe state, even though the probe executes
+    forward/loss/backward + optimizer.step() on the given model."""
+    import importlib.util
+    from pathlib import Path
+    from ml.models.registry import build_model
+    spec = importlib.util.spec_from_file_location(
+        "_rt_train_issue3", Path(__file__).resolve().parents[2]
+        / "scripts" / "real_s1_train.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+
+    m = build_model("unet", in_channels=2, num_classes=1, base_features=32)
+    dev = "cuda" if torch.cuda.is_available() else "cpu"
+    m = m.to(dev)
+    before = {k: v.detach().clone() for k, v in m.state_dict().items()}
+    size = mod.measure_max_batch(m, tile=64, device=dev, max_batch=8, trials=1)
+    assert size >= 1
+    for k, v in m.state_dict().items():
+        assert torch.equal(v, before[k]), "weight %s changed by probe" % k

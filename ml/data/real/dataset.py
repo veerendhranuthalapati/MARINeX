@@ -136,6 +136,41 @@ def tile_coords(h: int, w: int, tile: int = DEFAULT_TILE) -> List[Tuple[int, int
     return coords
 
 
+def normalize_raster(img: np.ndarray) -> np.ndarray:
+    """Shared train/eval preprocessing: clip raw Sigma0-dB to [-50, 10].
+
+    Single source of truth for the normalization contract so training
+    (RealS1Dataset._to_tensors) and evaluation (real_s1_train.py evaluate_split /
+    _raster_loss) apply IDENTICAL clipping/scaling before the U-Net sees data.
+    """
+    return np.clip(img, -50.0, 10.0)
+
+
+def load_npz_member(npz_path, member: str, dtype=None) -> np.ndarray:
+    """Read one named member (``img.npy``/``mask.npy``) of a compact cache npz.
+
+    Reads the compressed member fully into memory first (``ZipFile.read``) and
+    only then parses it with ``numpy.lib.format.read_array`` over a BytesIO.
+    This deliberately avoids ``np.load(NpzFile.__getitem__)`` streaming path
+    (``ZipExtFile -> format._read_bytes``), which repeatedly native-crashed /
+    hung on this host after many in-process compressed-member reads (measured
+    AVs at different rows each full scan, while every file itself decodes
+    cleanly -> a reader-level fault, not corrupt content).
+    """
+    import io
+    from zipfile import ZipFile
+
+    from numpy.lib import format as npy_format
+
+    with ZipFile(str(npz_path), mode="r") as zf:
+        raw = zf.read(member)
+    arr = npy_format.read_array(io.BytesIO(raw), allow_pickle=False,
+                                max_header_size=10000000)
+    if dtype is not None:
+        arr = arr.astype(dtype, copy=False)
+    return arr
+
+
 class RealS1Dataset(Dataset):
     """Reads real (VV, VH) TIFF + uint8 mask pairs, tiles them, returns tensors.
 
@@ -209,17 +244,29 @@ class RealS1Dataset(Dataset):
 
     def _precompute_positive_origins(self) -> None:
         """Locate crop windows containing >=1 positive pixel (mask-only decode)."""
-        for item in self.items:
+        import os
+        import time as _time
+        _trace = os.environ.get("MARINEX_TRACE_PRECOMPUTE") == "1"
+        _n_items = len(self.items)
+        for _idx, item in enumerate(self.items):
             if self.positive_fraction > 0.0:
                 try:
+                    _t0 = _time.time()
                     if item.get("cached"):
-                        with np.load(item["mask"], allow_pickle=False) as z:
-                            mask = z["mask"]
+                        mask = load_npz_member(item["mask"], "mask.npy",
+                                               dtype=np.uint8)
                     else:
                         import tifffile
                         with tifffile.TiffFile(str(item["mask"]), mode="r") as tf:
                             mask = np.asarray(tf.asarray(), dtype=np.uint8)
                     item["pos_origins"] = self._positive_origins(mask)
+                    if _trace:
+                        print("[precompute] idx=%d/%d sample=%s cache=%s "
+                              "dt=%.3fs"
+                              % (_idx + 1, _n_items, item["sample_id"],
+                                 item["mask"] if item.get("cached")
+                                 else "tiff",
+                                 _time.time() - _t0), flush=True)
                 except Exception:  # noqa: BLE001
                     item["pos_origins"] = []
 
@@ -238,9 +285,8 @@ class RealS1Dataset(Dataset):
 
     def _load(self, item: Dict[str, Any]) -> Tuple[np.ndarray, np.ndarray]:
         if item.get("cached"):
-            with np.load(item["img"], allow_pickle=False) as z:
-                img = np.asarray(z["img"], dtype=np.float32)
-                mask = np.asarray(z["mask"], dtype=np.uint8)
+            img = load_npz_member(item["img"], "img.npy", dtype=np.float32)
+            mask = load_npz_member(item["img"], "mask.npy", dtype=np.uint8)
             return img, mask
         import tifffile
         with tifffile.TiffFile(str(item["img"]), mode="r") as tf:
@@ -292,7 +338,7 @@ class RealS1Dataset(Dataset):
                     item: Dict[str, Any]) -> Tuple[torch.Tensor, torch.Tensor, Dict[str, Any]]:
         if tile_img.ndim == 2:
             tile_img = tile_img[..., None]
-        tile_img = np.clip(tile_img, -50.0, 10.0)
+        tile_img = normalize_raster(tile_img)
         img_t = torch.from_numpy(tile_img).permute(2, 0, 1).float().contiguous()
         mask_t = torch.from_numpy(tile_mask).float().unsqueeze(0)
         meta = {
