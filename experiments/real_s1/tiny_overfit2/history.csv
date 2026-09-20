@@ -1,0 +1,2 @@
+epoch,train_loss,train_iou,train_dice,val_loss,val_iou,val_dice,val_precision,val_recall,val_fpr,val_fnr,val_pr_auc,val_roc_auc,lr,positive_fraction,epoch_seconds
+1,2.10274,0.139862,0.245401,30.594324,0.014602,0.028783,0.014602,0.998834,0.939607,0.001166,0.47001,0.714576,0.000996057350657239,0.05650883913040161,4.81

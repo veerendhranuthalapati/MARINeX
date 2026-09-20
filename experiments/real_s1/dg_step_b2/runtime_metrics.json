@@ -1,0 +1,85 @@
+{
+  "complete": true,
+  "cuda_available": true,
+  "diag_id": "dg_step_b2",
+  "gpu": "NVIDIA GeForce RTX 3060 Laptop GPU",
+  "host": "veerendhra",
+  "note": "bounded single-batch diagnostic; NOT a training run; tiny gate needs the full 25-epoch tiny training",
+  "paths": {},
+  "sample_rows": [
+    {
+      "bytes": 41552591,
+      "exists": true,
+      "kind": "tiff",
+      "klass": "oil",
+      "path": "C:\\Users\\veere\\marinex_data\\raw\\sentinel1\\8346860\\images_oil\\Oil\\00000.tif",
+      "sample_id": "R8346860_oil_00000.tif"
+    },
+    {
+      "bytes": 41274551,
+      "exists": true,
+      "kind": "tiff",
+      "klass": "oil",
+      "path": "C:\\Users\\veere\\marinex_data\\raw\\sentinel1\\8346860\\images_oil\\Oil\\00003.tif",
+      "sample_id": "R8346860_oil_00003.tif"
+    },
+    {
+      "bytes": 41316236,
+      "exists": true,
+      "kind": "tiff",
+      "klass": "oil",
+      "path": "C:\\Users\\veere\\marinex_data\\raw\\sentinel1\\8346860\\images_oil\\Oil\\00004.tif",
+      "sample_id": "R8346860_oil_00004.tif"
+    },
+    {
+      "bytes": 41467971,
+      "exists": true,
+      "kind": "tiff",
+      "klass": "oil",
+      "path": "C:\\Users\\veere\\marinex_data\\raw\\sentinel1\\8346860\\images_oil\\Oil\\00006.tif",
+      "sample_id": "R8346860_oil_00006.tif"
+    },
+    {
+      "bytes": 41899089,
+      "exists": true,
+      "kind": "tiff",
+      "klass": "oil",
+      "path": "C:\\Users\\veere\\marinex_data\\raw\\sentinel1\\8346860\\images_oil\\Oil\\00009.tif",
+      "sample_id": "R8346860_oil_00009.tif"
+    },
+    {
+      "bytes": 41911474,
+      "exists": true,
+      "kind": "tiff",
+      "klass": "oil",
+      "path": "C:\\Users\\veere\\marinex_data\\raw\\sentinel1\\8346860\\images_oil\\Oil\\00010.tif",
+      "sample_id": "R8346860_oil_00010.tif"
+    },
+    {
+      "bytes": 41857591,
+      "exists": true,
+      "kind": "tiff",
+      "klass": "oil",
+      "path": "C:\\Users\\veere\\marinex_data\\raw\\sentinel1\\8346860\\images_oil\\Oil\\00007.tif",
+      "sample_id": "R8346860_oil_00007.tif"
+    },
+    {
+      "bytes": 42853508,
+      "exists": true,
+      "kind": "tiff",
+      "klass": "oil",
+      "path": "C:\\Users\\veere\\marinex_data\\raw\\sentinel1\\8346860\\images_oil\\Oil\\00204.tif",
+      "sample_id": "R8346860_oil_00204.tif"
+    }
+  ],
+  "stage_seconds": {
+    "backward": 0.308,
+    "fetch_one_batch": 1.423,
+    "forward": 0.34,
+    "loss": 0.001,
+    "optimizer_step": 0.017
+  },
+  "started_utc": "2026-09-20T11:59:22.312076+00:00",
+  "torch": "2.14.0+cu126",
+  "wall_seconds": 2.1
+}

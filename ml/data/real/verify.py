@@ -52,8 +52,14 @@ def verify_archive_md5(archive: Path, expected_md5: str) -> Dict[str, Any]:
     }
 
 
-def verify_archive_7z_test(archive: Path) -> Dict[str, Any]:
-    """Inspect/extract-test a LOCAL 7z archive via py7zr (subset extract all)."""
+def verify_archive_7z_test(archive: Path, full: bool = True) -> Dict[str, Any]:
+    """Inspect/test a LOCAL 7z archive via py7zr.
+
+    full=True  -> ``arc.test()`` full CRC pass (authoritative; for SOLID
+                  archives this decompresses the whole block -> minutes).
+    full=False -> cheap header parse (``getnames()`` only); catches truncated
+                  or garbage archives in seconds even when solid.
+    """
     if not archive.exists():
         return {"status": "missing", "path": str(archive)}
     import py7zr
@@ -62,10 +68,11 @@ def verify_archive_7z_test(archive: Path) -> Dict[str, Any]:
     t0 = time.time()
     try:
         with py7zr.SevenZipFile(str(archive)) as arc:
-            names = list(arc.getnames())  # header parse + CRC of test is via extractall
+            names = list(arc.getnames())  # header parse only (never decompress)
             n = len(names)
-        with py7zr.SevenZipFile(str(archive)) as arc:
-            arc.test()  # full CRC verification (local file only)
+        if full:
+            with py7zr.SevenZipFile(str(archive)) as arc:
+                arc.test()  # full CRC verification (local file only)
     except Exception as exc:  # noqa: BLE001
         errors.append(str(exc))
     return {

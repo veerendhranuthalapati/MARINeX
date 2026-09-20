@@ -1,0 +1,58 @@
+experiment_id: rt_diag_a3
+dataset: REAL_S1_V1
+stage: tiny
+manifest: data\manifests\REAL_S1_V1.csv
+split_file: data\splits\real_s1_v1_split.json
+split_strategy: group_aware_parent_scene
+tile: 256
+channels: VV_VH
+normalization: clip(-50,10)
+loss: BCE+Dice
+optimizer: AdamW
+lr: 0.001
+weight_decay: 0.0001
+model:
+  name: unet
+  in_channels: 2
+  base_features: 32
+epochs: 25
+seed: 42
+batch_size: 16
+grad_accumulation: 0
+amp: true
+crops_per_image: 16
+augment_train: true
+positive_fraction: 0.5
+pos_weight: 65.72366826311702
+train_images: 16
+sample_ids:
+- R8346860_oil_00000.tif
+- R8346860_oil_00003.tif
+- R8346860_oil_00004.tif
+- R8346860_oil_00006.tif
+- R8346860_oil_00009.tif
+- R8346860_oil_00010.tif
+- R8346860_oil_00007.tif
+- R8346860_oil_00204.tif
+- R8346860_oil_00011.tif
+- R8346860_oil_00015.tif
+- R8346860_oil_00013.tif
+- R8346860_oil_00018.tif
+- R8346860_oil_00207.tif
+- R8346860_oil_00210.tif
+- R8346860_oil_00208.tif
+- R8346860_oil_00212.tif
+scheduler: cosine
+device:
+  device: cuda
+  cuda_available: true
+  gpu_count: 1
+  gpu_names:
+  - NVIDIA GeForce RTX 3060 Laptop GPU
+  cuda_version: '12.6'
+  torch_version: 2.14.0+cu126
+  python_version: 3.13.3
+  gpu_vram_total_mib: 6143.5
+  gpu_vram_free_mib: 5122.0
+manifest_sha256: 504b496574a82b0feb72e4b4e5d4166b779adc320b641b1e9fc3a6137806b4cf
+split_sha256: adff47a7a02af7f2bb70cdc84ca181d61eb93368a82b1d807f243289b06c91b4

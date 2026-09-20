@@ -1,0 +1,161 @@
+{
+  "experiment_id": "tiny_overfit2",
+  "config": {
+    "experiment_id": "tiny_overfit2",
+    "dataset": "REAL_S1_V1",
+    "stage": "tiny",
+    "manifest": "data\\manifests\\REAL_S1_V1.csv",
+    "split_file": "data\\splits\\real_s1_v1_split.json",
+    "split_strategy": "group_aware_parent_scene",
+    "tile": 256,
+    "channels": "VV_VH",
+    "normalization": "clip(-50,10)",
+    "loss": "BCE+Dice",
+    "optimizer": "AdamW",
+    "lr": 0.001,
+    "weight_decay": 0.0001,
+    "model": {
+      "name": "unet",
+      "in_channels": 2,
+      "base_features": 32
+    },
+    "epochs": 25,
+    "seed": 42,
+    "batch_size": 16,
+    "grad_accumulation": 1,
+    "amp": true,
+    "crops_per_image": 16,
+    "augment_train": true,
+    "positive_fraction": 0.5,
+    "pos_weight": 50.0,
+    "train_images": 16,
+    "sample_ids": [
+      "R8346860_oil_00000.tif",
+      "R8346860_oil_00003.tif",
+      "R8346860_oil_00004.tif",
+      "R8346860_oil_00006.tif",
+      "R8346860_oil_00009.tif",
+      "R8346860_oil_00010.tif",
+      "R8346860_oil_00007.tif",
+      "R8346860_oil_00204.tif",
+      "R8346860_oil_00011.tif",
+      "R8346860_oil_00015.tif",
+      "R8346860_oil_00013.tif",
+      "R8346860_oil_00018.tif",
+      "R8346860_oil_00207.tif",
+      "R8346860_oil_00210.tif",
+      "R8346860_oil_00208.tif",
+      "R8346860_oil_00212.tif"
+    ],
+    "scheduler": "cosine",
+    "device": {
+      "device": "cuda",
+      "cuda_available": true,
+      "gpu_count": 1,
+      "gpu_names": [
+        "NVIDIA GeForce RTX 3060 Laptop GPU"
+      ],
+      "cuda_version": "12.6",
+      "torch_version": "2.14.0+cu126",
+      "python_version": "3.13.3",
+      "gpu_vram_total_mib": 6143.5,
+      "gpu_vram_free_mib": 5122.0
+    },
+    "manifest_sha256": "504b496574a82b0feb72e4b4e5d4166b779adc320b641b1e9fc3a6137806b4cf",
+    "split_sha256": "adff47a7a02af7f2bb70cdc84ca181d61eb93368a82b1d807f243289b06c91b4",
+    "effective_batch_size": 16
+  },
+  "hardware": {
+    "device": "cuda",
+    "cuda_available": true,
+    "gpu_count": 1,
+    "gpu_names": [
+      "NVIDIA GeForce RTX 3060 Laptop GPU"
+    ],
+    "cuda_version": "12.6",
+    "torch_version": "2.14.0+cu126",
+    "python_version": "3.13.3",
+    "gpu_vram_total_mib": 6143.5,
+    "gpu_vram_free_mib": 5122.0
+  },
+  "git_commit": "e9ab652b2044a5917f292c6f48afba47074ef534",
+  "git_dirty": true,
+  "dataset": {
+    "manifest_rows": 3020,
+    "downloaded_verified_rows": 3020,
+    "split": {
+      "TRAIN": {
+        "n_scenes": 1798,
+        "classes": {
+          "oil": 851,
+          "no_oil": 469,
+          "lookalike": 478
+        },
+        "not_yet_acquired_from_split": []
+      },
+      "VAL": {
+        "n_scenes": 386,
+        "classes": {
+          "oil": 184,
+          "no_oil": 115,
+          "lookalike": 87
+        },
+        "not_yet_acquired_from_split": []
+      },
+      "TEST": {
+        "n_scenes": 386,
+        "classes": {
+          "oil": 165,
+          "lookalike": 120,
+          "no_oil": 101
+        },
+        "not_yet_acquired_from_split": []
+      },
+      "LOCKED_TEST": {
+        "n_scenes": 450,
+        "classes": {
+          "lookalike": 150,
+          "no_oil": 150,
+          "oil": 150
+        },
+        "not_yet_acquired_from_split": []
+      }
+    },
+    "duplicate_sample_ids": [],
+    "downloaded_rows_not_in_split": [],
+    "missing_files": [],
+    "leakage_detected": false,
+    "leakage_reason": "",
+    "oil_positive_fraction": 0.014102,
+    "train_positive_pixels": 106346745,
+    "train_total_pixels": 7541358592,
+    "gate_passed": true,
+    "failures": [],
+    "warnings": []
+  },
+  "best": {
+    "epoch": 1,
+    "val_dice": 0.02878348413797816
+  },
+  "epochs": [
+    {
+      "epoch": 1,
+      "train_loss": 2.10274,
+      "train_iou": 0.139862,
+      "train_dice": 0.245401,
+      "val_loss": 30.594324,
+      "val_iou": 0.014602,
+      "val_dice": 0.028783,
+      "val_precision": 0.014602,
+      "val_recall": 0.998834,
+      "val_fpr": 0.939607,
+      "val_fnr": 0.001166,
+      "val_pr_auc": 0.47001,
+      "val_roc_auc": 0.714576,
+      "lr": 0.000996057350657239,
+      "positive_fraction": 0.05650883913040161,
+      "epoch_seconds": 4.81
+    }
+  ],
+  "training_seconds": 1604.6
+}

@@ -1,0 +1,66 @@
+{
+  "R8346860_oil_00000.tif": {
+    "klass": "oil",
+    "split": "TRAIN"
+  },
+  "R8346860_oil_00003.tif": {
+    "klass": "oil",
+    "split": "TRAIN"
+  },
+  "R8346860_oil_00004.tif": {
+    "klass": "oil",
+    "split": "TRAIN"
+  },
+  "R8346860_oil_00006.tif": {
+    "klass": "oil",
+    "split": "TRAIN"
+  },
+  "R8346860_oil_00007.tif": {
+    "klass": "oil",
+    "split": "TRAIN"
+  },
+  "R8346860_oil_00009.tif": {
+    "klass": "oil",
+    "split": "TRAIN"
+  },
+  "R8346860_oil_00010.tif": {
+    "klass": "oil",
+    "split": "TRAIN"
+  },
+  "R8346860_oil_00011.tif": {
+    "klass": "oil",
+    "split": "TRAIN"
+  },
+  "R8346860_oil_00013.tif": {
+    "klass": "oil",
+    "split": "TRAIN"
+  },
+  "R8346860_oil_00015.tif": {
+    "klass": "oil",
+    "split": "TRAIN"
+  },
+  "R8346860_oil_00018.tif": {
+    "klass": "oil",
+    "split": "TRAIN"
+  },
+  "R8346860_oil_00204.tif": {
+    "klass": "oil",
+    "split": "TRAIN"
+  },
+  "R8346860_oil_00207.tif": {
+    "klass": "oil",
+    "split": "TRAIN"
+  },
+  "R8346860_oil_00208.tif": {
+    "klass": "oil",
+    "split": "TRAIN"
+  },
+  "R8346860_oil_00210.tif": {
+    "klass": "oil",
+    "split": "TRAIN"
+  },
+  "R8346860_oil_00212.tif": {
+    "klass": "oil",
+    "split": "TRAIN"
+  }
+}

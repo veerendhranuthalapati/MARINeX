@@ -7,14 +7,16 @@ comes from the manifest (parent_scene_id == image product), so a tile never
 crosses a scene group. The dataset reads only rows that were actually
 downloaded and verified (never fabricated paths).
 
-Normalization follows the synthetic-baseline convention: per-image percentile
-(2, 98) clipping/scaling on [0, 1] (SARPreprocessor "percentile"). Percentiles
-are computed per image product, so no cross-split statistics leak (documented
-in the experiment config).
+Normalization clips raw Sigma0-dB values to [-50, 10] (np.clip(tile_img,
+-50.0, 10.0) in _to_tensors) and leaves dynamic range otherwise unchanged.
+It is a per-tile deterministic clamp -- no percentile scaling, no train-split
+statistics, so nothing leaks across splits (documented in the experiment
+config; see ml/data/real/dataset.py:_to_tensors).
 """
 
 from __future__ import annotations
 
+import csv
 import json
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
@@ -27,6 +29,13 @@ from .manifest_build import ManifestRow, load_manifest_rows
 from . import storage
 
 DEFAULT_TILE = 256
+
+CACHE_DIR_REL = Path("processed/sentinel1/cache")
+INDEX_REL = Path("processed/sentinel1/cache_index.csv")
+
+
+def default_cache_dir() -> Path:
+    return storage.data_root() / CACHE_DIR_REL
 
 
 def stable_tile_meta(rows: List[Dict[str, Any]], split_json: Path) -> Dict[str, str]:
@@ -56,6 +65,66 @@ def downloaded_rows(csv_path: Path) -> List[ManifestRow]:
             kwargs[k] = int(v) if v not in (None, "") else None
         rows.append(ManifestRow(**kwargs))
     return rows
+
+
+def _read_cache_index(cache_dir: Optional[Path]) -> Dict[str, Dict[str, Any]]:
+    """sample_id -> verified cache-index row dict (only for existing npz)."""
+    cache_dir = Path(cache_dir) if cache_dir else None
+    if cache_dir is None:
+        cache_dir = default_cache_dir()
+    index_path = cache_dir.parent / INDEX_REL.name
+    if not index_path.exists():
+        return {}
+    out: Dict[str, Dict[str, Any]] = {}
+    with open(index_path, "r", encoding="utf-8", newline="") as fh:
+        for row in csv.DictReader(fh):
+            if row.get("status") != "verified":
+                continue
+            sid = row.get("sample_id")
+            if not sid:
+                continue
+            if (cache_dir / (sid + ".npz")).exists():
+                out[sid] = row
+    return out
+
+
+def available_rows(csv_path: Path,
+                   cache_dir: Optional[Path] = None) -> List[ManifestRow]:
+    """Rows available for training: downloaded+verified raw OR compact-cache npz.
+
+    Cached-only rows carry ``image_abs_path``/``mask_rel_path`` pointing at the
+    compact npz (provenance enriched from the cache index). Rows with neither a
+    verified raw product nor a verified cached npz are excluded.
+    """
+    _int_fields = {"member_index", "image_size_bytes", "width", "height",
+                   "channels", "positive_pixels"}
+    if cache_dir is None:
+        cache_dir = default_cache_dir()
+    rows = downloaded_rows(csv_path)
+    present = {r.sample_id for r in rows}
+    index = _read_cache_index(cache_dir)
+    if not index:
+        return rows
+    by_id: Dict[str, Dict[str, Any]] = {}
+    for d in load_manifest_rows(csv_path):
+        by_id[d.get("sample_id")] = d
+    extra: List[ManifestRow] = []
+    for sample_id, info in index.items():
+        if sample_id in present or sample_id not in by_id:
+            continue
+        d = by_id[sample_id]
+        kwargs = dict(d)
+        kwargs["klass"] = d.get("class")
+        kwargs.pop("class", None)
+        kwargs["downloaded"] = True
+        kwargs["image_abs_path"] = str(Path(cache_dir) / (sample_id + ".npz"))
+        kwargs["mask_rel_path"] = kwargs["image_abs_path"]
+        kwargs["validation_status"] = "verified"
+        for k in _int_fields:
+            v = info.get(k)
+            kwargs[k] = int(v) if v not in (None, "") else None
+        extra.append(ManifestRow(**kwargs))
+    return rows + extra
 
 
 def tile_coords(h: int, w: int, tile: int = DEFAULT_TILE) -> List[Tuple[int, int, int, int]]:
@@ -92,6 +161,7 @@ class RealS1Dataset(Dataset):
         seed: int = 42,
         positive_fraction: float = 0.0,
         cache_max: int = 64,
+        cache_dir: Optional[Path] = None,
     ):
         self.tile = tile
         self.augment = augment
@@ -100,6 +170,7 @@ class RealS1Dataset(Dataset):
         self.rng = np.random.RandomState(seed)
         self.split_map = split_map or {}
         self.cache_max = cache_max
+        self.cache_dir = Path(cache_dir) if cache_dir else None
         self._cache: Dict[str, Tuple[np.ndarray, np.ndarray]] = {}
         self._collect_cache = False
         self.items: List[Dict[str, Any]] = []
@@ -107,13 +178,27 @@ class RealS1Dataset(Dataset):
             sp = self.split_map.get(r.sample_id)
             if sp not in splits:
                 continue
+            npz = None
+            if self.cache_dir is not None:
+                cand = self.cache_dir / (r.sample_id + ".npz")
+                if cand.exists():
+                    npz = cand
+            if npz is None and str(r.image_abs_path or "").endswith(".npz"):
+                npz = Path(r.image_abs_path)
+            if npz is not None:
+                self.items.append({
+                    "sample_id": r.sample_id, "klass": r.klass, "split": sp,
+                    "img": npz, "mask": npz, "cached": True, "pos_origins": [],
+                })
+                continue
             img_path = Path(r.image_abs_path)
             mask_path = storage.abspath(r.mask_rel_path)
             if not img_path.exists() or not mask_path.exists():
                 continue
             self.items.append({
                 "sample_id": r.sample_id, "klass": r.klass, "split": sp,
-                "img": img_path, "mask": mask_path, "pos_origins": [],
+                "img": img_path, "mask": mask_path, "cached": False,
+                "pos_origins": [],
             })
         self._collect_cache = len(self.items) <= self.cache_max
         if self.positive_fraction > 0.0:
@@ -124,12 +209,16 @@ class RealS1Dataset(Dataset):
 
     def _precompute_positive_origins(self) -> None:
         """Locate crop windows containing >=1 positive pixel (mask-only decode)."""
-        import tifffile
         for item in self.items:
             if self.positive_fraction > 0.0:
                 try:
-                    with tifffile.TiffFile(str(item["mask"]), mode="r") as tf:
-                        mask = np.asarray(tf.asarray(), dtype=np.uint8)
+                    if item.get("cached"):
+                        with np.load(item["mask"], allow_pickle=False) as z:
+                            mask = z["mask"]
+                    else:
+                        import tifffile
+                        with tifffile.TiffFile(str(item["mask"]), mode="r") as tf:
+                            mask = np.asarray(tf.asarray(), dtype=np.uint8)
                     item["pos_origins"] = self._positive_origins(mask)
                 except Exception:  # noqa: BLE001
                     item["pos_origins"] = []
@@ -148,6 +237,11 @@ class RealS1Dataset(Dataset):
         return origins
 
     def _load(self, item: Dict[str, Any]) -> Tuple[np.ndarray, np.ndarray]:
+        if item.get("cached"):
+            with np.load(item["img"], allow_pickle=False) as z:
+                img = np.asarray(z["img"], dtype=np.float32)
+                mask = np.asarray(z["mask"], dtype=np.uint8)
+            return img, mask
         import tifffile
         with tifffile.TiffFile(str(item["img"]), mode="r") as tf:
             img = np.asarray(tf.asarray(), dtype=np.float32)
@@ -217,11 +311,12 @@ def build_real_loaders(
     batch_size: int = 8,
     num_workers: int = 2,
     seed: int = 42,
+    cache_dir: Optional[Path] = None,
 ) -> Dict[str, DataLoader]:
-    rows = downloaded_rows(csv_path)
+    rows = available_rows(csv_path, cache_dir)
     split_map = stable_tile_meta(rows, split_json)
     ds = RealS1Dataset(rows, splits, tile=tile, split_map=split_map,
-                       augment=augment, seed=seed)
+                       augment=augment, seed=seed, cache_dir=cache_dir)
     loader = DataLoader(
         ds, batch_size=batch_size, shuffle=(augment and "TRAIN" in splits),
         num_workers=num_workers, pin_memory=False,
