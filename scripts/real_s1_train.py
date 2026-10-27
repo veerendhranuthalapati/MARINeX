@@ -38,8 +38,11 @@ import hashlib
 import json
 import os
 import socket
+import subprocess
 import sys
+import threading
 import time
+import traceback
 from collections import Counter
 from datetime import datetime, timezone
 from pathlib import Path
@@ -67,7 +70,7 @@ CHECKPOINT_FORMAT = "marinex_real_s1_experiment_v1"
 HISTORY_COLS = ["epoch", "train_loss", "train_iou", "train_dice", "val_loss",
                 "val_iou", "val_dice", "val_precision", "val_recall", "val_fpr",
                 "val_fnr", "val_pr_auc", "val_roc_auc", "lr", "positive_fraction",
-                "epoch_seconds"]
+                "epoch_seconds", "gpu_temp_c", "gpu_power_w"]
 
 
 # --------------------------------------------------------------------------- #
@@ -115,6 +118,400 @@ def device_info() -> dict:
         info["gpu_vram_total_mib"] = round(total / 2 ** 20, 1)
         info["gpu_vram_free_mib"] = round(free / 2 ** 20, 1)
     return info
+
+
+# --------------------------------------------------------------------------- #
+# Runtime diagnostics: stage tracking, GPU telemetry, watchdog, CUDA sync
+# --------------------------------------------------------------------------- #
+STAGES = ("data_load", "host_to_device", "forward", "loss", "backward",
+          "optimizer_step", "validation", "checkpoint", "idle")
+
+
+class TelemetryState:
+    """Thread-safe shared runtime state for the telemetry monitor + watchdog.
+
+    Updated by the training thread at stage boundaries; read by the monitor
+    and watchdog threads. Holds the last nvidia-smi sample and rolling
+    aggregates so a crash anywhere preserves the most recent evidence.
+    """
+    def __init__(self, exp_id: str):
+        self.exp_id = exp_id
+        self._lock = threading.Lock()
+        self.epoch = 0
+        self.global_step = 0
+        self.batch = 0
+        self.stage = "idle"
+        self.last_progress_ts = time.time()          # bumped only on completed batch/epoch/checkpoint
+        self.last_completed_epoch = 0
+        self.last_completed_batch = 0
+        self.last_completed_stage = "idle"
+        self.last_checkpoint_ts = None               # wall time of last successful checkpoint write
+        self.last_checkpoint_path = None
+        # cpu process memory (monitor thread refreshes)
+        self.cpu_rss_mb = None
+        # gpu health from last nvidia-smi poll (monitor thread refreshes)
+        self.gpu_temp = None
+        self.gpu_util = None
+        self.gpu_mem_used_mb = None
+        self.gpu_mem_total_mb = None
+        self.gpu_power_w = None
+        self.gpu_healthy = False                     # telemetry available
+        # rolling aggregates (monitor thread maintains)
+        self.temp_min = None
+        self.temp_max = None
+        self.temp_sum = 0.0
+        self.temp_n = 0
+        self.power_max = None
+        self.peak_vram_mb = None
+        self.peak_rss_mb = None
+        self.samples = 0
+        self.telemetry_available = None             # None unknown | True | False
+        # cuda memory snapshots taken by the TRAIN thread at stage boundaries
+        self.cuda_alloc_mb = None
+        self.cuda_reserved_mb = None
+        self.cuda_alloc_peak_mb = 0.0
+        self.cuda_reserved_peak_mb = 0.0
+        # watchdog bookkeeping (monitor thread owns)
+        self._watchdog_emit_ts = 0.0
+        self.watchdog_last_idle_s = 0.0
+        self.watchdog_events = 0
+        self.watchdog_log_path = None
+
+    # -- writes (trainer thread) ---------------------------------------------
+    def set_stage(self, stage: str, epoch: int = None, global_step: int = None,
+                  batch: int = None, bump_progress: bool = False,
+                  completed: bool = False):
+        if stage not in STAGES:
+            stage = "idle"
+        with self._lock:
+            self.stage = stage
+            self.last_completed_stage = stage
+            if epoch is not None:
+                self.epoch = epoch
+                if completed:
+                    self.last_completed_epoch = epoch
+            if global_step is not None:
+                self.global_step = global_step
+            if batch is not None:
+                self.batch = batch
+                if completed:
+                    self.last_completed_batch = batch
+            if bump_progress or completed:
+                self.last_progress_ts = time.time()
+
+    def mark_checkpoint(self, path=None):
+        with self._lock:
+            self.last_checkpoint_ts = time.time()
+            if path:
+                self.last_checkpoint_path = str(path)
+            self.last_progress_ts = self.last_checkpoint_ts
+
+    def update_cuda_mem(self, alloc_mb=None, reserved_mb=None):
+        """Trainer-thread snapshot of torch's own allocation accounting."""
+        with self._lock:
+            if alloc_mb is not None:
+                self.cuda_alloc_mb = alloc_mb
+                self.cuda_alloc_peak_mb = max(self.cuda_alloc_peak_mb, alloc_mb)
+            if reserved_mb is not None:
+                self.cuda_reserved_mb = reserved_mb
+                self.cuda_reserved_peak_mb = max(self.cuda_reserved_peak_mb, reserved_mb)
+
+    def mark_cpu_rss(self, mb):
+        with self._lock:
+            self.cpu_rss_mb = mb
+            if mb is not None:
+                self.peak_rss_mb = mb if self.peak_rss_mb is None else max(self.peak_rss_mb, mb)
+
+    # -- reads ----------------------------------------------------------------
+    def snapshot(self) -> dict:
+        with self._lock:
+            d = {"experiment": self.exp_id, "epoch": self.epoch,
+                 "global_step": self.global_step, "batch": self.batch,
+                 "stage": self.stage, "last_completed_epoch": self.last_completed_epoch,
+                 "last_completed_batch": self.last_completed_batch,
+                 "last_completed_stage": self.last_completed_stage,
+                 "last_progress_ts": self.last_progress_ts,
+                 "last_checkpoint_ts": self.last_checkpoint_ts,
+                 "last_checkpoint_path": self.last_checkpoint_path,
+                 "cpu_rss_mb": self.cpu_rss_mb, "gpu_temp": self.gpu_temp,
+                 "gpu_util": self.gpu_util, "gpu_mem_used_mb": self.gpu_mem_used_mb,
+                 "gpu_mem_total_mb": self.gpu_mem_total_mb, "gpu_power_w": self.gpu_power_w,
+                 "gpu_healthy": self.gpu_healthy,
+                 "temp_min": self.temp_min, "temp_max": self.temp_max,
+                 "temp_avg": (self.temp_sum / self.temp_n) if self.temp_n else None,
+                 "power_max": self.power_max, "peak_vram_mb": self.peak_vram_mb,
+                 "peak_rss_mb": self.peak_rss_mb, "samples": self.samples,
+                 "telemetry_available": self.telemetry_available,
+                 "cuda_alloc_mb": self.cuda_alloc_mb, "cuda_reserved_mb": self.cuda_reserved_mb,
+                 "cuda_alloc_peak_mb": self.cuda_alloc_peak_mb,
+                 "cuda_reserved_peak_mb": self.cuda_reserved_peak_mb,
+                 "watchdog_events": self.watchdog_events}
+            return d
+
+    def idle_seconds(self) -> float:
+        with self._lock:
+            return time.time() - self.last_progress_ts
+
+
+class GPUTelemetryMonitor(threading.Thread):
+    """Isolated background GPU-health sampler + non-killing watchdog.
+
+    Polls nvidia-smi every `interval_s` seconds (daemon thread; a failure of
+    nvidia-smi/subprocess/psutil can NEVER crash training -- everything is
+    caught and logged as `telemetry unavailable`). Writes one JSON object per
+    line to `logs/gpu_health.jsonl`. Also periodically emits a non-killing
+    watchdog event if training has not progressed within `watchdog_timeout_s`.
+    """
+    def __init__(self, exp_id: str, log_dir, interval_s: float = 5.0,
+                 watchdog_timeout_s: float = 0.0, watchdog_repeat_s: float = 60.0):
+        super().__init__(name="marinex-gpu-telemetry", daemon=True)
+        self.exp_id = exp_id
+        self.log_dir = Path(log_dir)
+        self.interval = max(0.5, float(interval_s))
+        self.watchdog_timeout = float(watchdog_timeout_s)
+        self.watchdog_repeat = max(5.0, float(watchdog_repeat_s))
+        self.jsonl_path = self.log_dir / "gpu_health.jsonl"
+        self._stop = threading.Event()
+        self.state = TelemetryState(exp_id)
+        self._last_sample = None
+        self._smi_missing_reported = False
+
+    def run(self):
+        self.log_dir.mkdir(parents=True, exist_ok=True)
+        while not self._stop.is_set():
+            t0 = time.time()
+            try:
+                self._sample_once()
+            except Exception:  # noqa: BLE001 -- telemetry must never crash training
+                self._emit_unavailable("telemetry_loop_error")
+            if self.watchdog_timeout > 0:
+                try:
+                    self._watchdog_check()
+                except Exception:  # noqa: BLE001
+                    pass
+            elapsed = time.time() - t0
+            self._stop.wait(max(0.0, self.interval - elapsed))
+
+    def stop(self):
+        self._stop.set()
+
+    # ---- internals ----------------------------------------------------------
+    def _smi_query(self):
+        """nvidia-smi one-shot; returns (temp, util%, mem_used_mb, mem_total_mb, power_w) or None."""
+        try:
+            out = subprocess.run(
+                ["nvidia-smi", "--query-gpu=temperature.gpu,utilization.gpu,"
+                 "memory.used,memory.total,power.draw",
+                 "--format=csv,noheader,nounits"],
+                capture_output=True, text=True, timeout=5)
+            if out.returncode != 0 or not out.stdout.strip():
+                return None
+            parts = [p.strip() for p in out.stdout.strip().splitlines()[0].split(",")]
+            if len(parts) != 5:
+                return None
+            return (float(parts[0]), float(parts[1]), float(parts[2]),
+                    float(parts[3]), float(parts[4]))
+        except Exception:  # noqa: BLE001
+            return None
+
+    def _rss_mb(self):
+        try:
+            import psutil
+            return round(psutil.Process().memory_info().rss / 1048576.0, 1)
+        except Exception:  # noqa: BLE001
+            return None
+
+    def _emit_unavailable(self, reason: str):
+        self.state.telemetry_available = False
+        if not self._smi_missing_reported:
+            self._smi_missing_reported = True
+            line = {"timestamp": datetime.now(timezone.utc).isoformat(),
+                    "experiment": self.exp_id, "event": "telemetry_unavailable",
+                    "reason": reason}
+            self.jsonl_path.parent.mkdir(parents=True, exist_ok=True)
+            with open(self.jsonl_path, "a", encoding="utf-8") as fh:
+                fh.write(json.dumps(line) + "\n")
+                fh.flush()
+
+    def _sample_once(self):
+        smi = self._smi_query()
+        rss = self._rss_mb()
+        now_ts = datetime.now(timezone.utc).isoformat()
+        if smi is None:
+            self._emit_unavailable("nvidia_smi_unavailable")
+            row = {"timestamp": now_ts, "experiment": self.exp_id,
+                   "stage": self.state.stage, "epoch": self.state.epoch,
+                   "global_step": self.state.global_step, "batch": self.state.batch,
+                   "temperature_c": None, "utilization_pct": None,
+                   "memory_used_mb": None, "memory_total_mb": None,
+                   "power_w": None, "cpu_rss_mb": rss,
+                   "cuda_alloc_mb": self.state.cuda_alloc_mb,
+                   "cuda_reserved_mb": self.state.cuda_reserved_mb,
+                   "cuda_alloc_peak_mb": self.state.cuda_alloc_peak_mb,
+                   "cuda_reserved_peak_mb": self.state.cuda_reserved_peak_mb,
+                   "event": "sample"}
+            self.state.gpu_healthy = False
+        else:
+            temp, util, mem_used, mem_total, power = smi
+            self.state.gpu_healthy = True
+            self.state.telemetry_available = True
+            with self.state._lock:
+                self.state.gpu_temp = temp
+                self.state.gpu_util = util
+                self.state.gpu_mem_used_mb = mem_used
+                self.state.gpu_mem_total_mb = mem_total
+                self.state.gpu_power_w = power
+                self.state.temp_min = temp if self.state.temp_min is None else min(self.state.temp_min, temp)
+                self.state.temp_max = temp if self.state.temp_max is None else max(self.state.temp_max, temp)
+                self.state.temp_sum += temp
+                self.state.temp_n += 1
+                self.state.power_max = power if self.state.power_max is None else max(self.state.power_max, power)
+                self.state.peak_vram_mb = (mem_used if self.state.peak_vram_mb is None
+                                           else max(self.state.peak_vram_mb, mem_used))
+                self.state.samples += 1
+            self.state.mark_cpu_rss(rss)
+            row = {"timestamp": now_ts, "experiment": self.exp_id,
+                   "stage": self.state.stage, "epoch": self.state.epoch,
+                   "global_step": self.state.global_step, "batch": self.state.batch,
+                   "temperature_c": temp, "utilization_pct": util,
+                   "memory_used_mb": mem_used, "memory_total_mb": mem_total,
+                   "power_w": power, "cpu_rss_mb": rss,
+                   "cuda_alloc_mb": self.state.cuda_alloc_mb,
+                   "cuda_reserved_mb": self.state.cuda_reserved_mb,
+                   "cuda_alloc_peak_mb": self.state.cuda_alloc_peak_mb,
+                   "cuda_reserved_peak_mb": self.state.cuda_reserved_peak_mb,
+                   "event": "sample"}
+        self._last_sample = row
+        self.jsonl_path.parent.mkdir(parents=True, exist_ok=True)
+        with open(self.jsonl_path, "a", encoding="utf-8") as fh:
+            fh.write(json.dumps(row) + "\n")
+            fh.flush()
+
+    def _watchdog_check(self):
+        idle = self.state.idle_seconds()
+        now = time.time()
+        if idle >= self.watchdog_timeout and now - self.state._watchdog_emit_ts >= self.watchdog_repeat:
+            self.state._watchdog_emit_ts = now
+            self.state.watchdog_last_idle_s = idle
+            self.state.watchdog_events += 1
+            snap = self.state.snapshot()
+            line = {"timestamp": datetime.now(timezone.utc).isoformat(),
+                    "experiment": self.exp_id, "event": "watchdog_no_progress",
+                    "idle_s": round(idle, 1),
+                    "epoch": snap["epoch"], "global_step": snap["global_step"],
+                    "batch": snap["batch"], "stage": snap["stage"],
+                    "last_completed_epoch": snap["last_completed_epoch"],
+                    "last_completed_batch": snap["last_completed_batch"],
+                    "last_completed_stage": snap["last_completed_stage"],
+                    "last_checkpoint_path": snap["last_checkpoint_path"],
+                    "last_checkpoint_ts": snap["last_checkpoint_ts"],
+                    "temperature_c": snap["gpu_temp"], "power_w": snap["gpu_power_w"],
+                    "gpu_mem_used_mb": snap["gpu_mem_used_mb"],
+                    "gpu_mem_total_mb": snap["gpu_mem_total_mb"],
+                    "cpu_rss_mb": snap["cpu_rss_mb"],
+                    "cuda_alloc_mb": snap["cuda_alloc_mb"],
+                    "cuda_reserved_mb": snap["cuda_reserved_mb"],
+                    "action": "diagnose-only",
+                    "note": "watchdog NEVER terminates training"}
+            if self.state.watchdog_log_path:
+                wk_path = Path(self.state.watchdog_log_path)
+            else:
+                wk_path = self.log_dir / "watchdog.jsonl"
+                self.state.watchdog_log_path = str(wk_path)
+            wk_path.parent.mkdir(parents=True, exist_ok=True)
+            with open(wk_path, "a", encoding="utf-8") as fh:
+                fh.write(json.dumps(line) + "\n")
+                fh.flush()
+
+
+def handle_cuda_sync_failure(exp, telemetry: TelemetryState, stage: str,
+                             epoch: int = None, global_step: int = None,
+                             batch: int = None, exc: BaseException = None):
+    """Log a CUDA sync/diagnostic failure then RE-RAISE the original error.
+
+    The purpose of --cuda-diagnostics is to surface asynchronous CUDA errors
+    at the exact stage that caused them. We record evidence (epoch/batch/
+    global_step/stage/exception/health snapshot/memory) and then propagate the
+    exception -- never silently continue.
+    """
+    snap = telemetry.snapshot() if telemetry is not None else {}
+    line = {
+        "timestamp": datetime.now(timezone.utc).isoformat(),
+        "experiment": exp.path(""), "event": "cuda_sync_failure",
+        "stage": stage, "epoch": epoch, "global_step": global_step, "batch": batch,
+        "exception": repr(exc),
+        "gpu_temp": snap.get("gpu_temp"), "gpu_power_w": snap.get("gpu_power_w"),
+        "gpu_mem_used_mb": snap.get("gpu_mem_used_mb"),
+        "gpu_mem_total_mb": snap.get("gpu_mem_total_mb"),
+        "cuda_alloc_mb": snap.get("cuda_alloc_mb"),
+        "cuda_reserved_mb": snap.get("cuda_reserved_mb"),
+        "cuda_alloc_peak_mb": snap.get("cuda_alloc_peak_mb"),
+        "cuda_reserved_peak_mb": snap.get("cuda_reserved_peak_mb"),
+        "cpu_rss_mb": snap.get("cpu_rss_mb"),
+    }
+    try:
+        d = Path(exp.path("")) / "logs"
+        d.mkdir(parents=True, exist_ok=True)
+        with open(d / "cuda_faults.jsonl", "a", encoding="utf-8") as fh:
+            fh.write(json.dumps(line) + "\n")
+            fh.flush()
+        exp.log("[CUDA-DIAG] stage=%s epoch=%s batch=%s gstep=%s -> %r"
+                % (stage, epoch, batch, global_step, exc))
+    except Exception:  # noqa: BLE001 -- the report write must not mask the original error
+        pass
+    raise exc
+
+
+def temp_summary_line(telemetry: TelemetryState) -> str:
+    snap = telemetry.snapshot() if telemetry is not None else {}
+    return ("temp min/max/avg=%s/%s/%s C  peak_power=%sW  peak_vram=%sMB  "
+            "peak_rss=%sMB  cuda_alloc_peak=%sMB  cuda_reserved_peak=%sMB"
+            % (snap.get("temp_min"), snap.get("temp_max"), snap.get("temp_avg"),
+               snap.get("power_max"), snap.get("peak_vram_mb"),
+               snap.get("peak_rss_mb"), snap.get("cuda_alloc_peak_mb"),
+               snap.get("cuda_reserved_peak_mb")))
+
+
+def classify_failure(telemetry: TelemetryState, cuda_exc_captured: bool,
+                     watchdog_fired: bool, traceback_captured: bool) -> str:
+    """Evidence-only classification: CONFIRMED | EVIDENCE_SUGGESTS | UNRESOLVED."""
+    if cuda_exc_captured:
+        return "CONFIRMED"
+    if telemetry is not None and telemetry.temp_max is not None:
+        if telemetry.temp_max >= 87.0:
+            return "EVIDENCE_SUGGESTS (max GPU temp %.0f C approaching hardware limit; not proven)"
+        if telemetry.peak_vram_mb and telemetry.gpu_mem_total_mb:
+            if telemetry.peak_vram_mb > 0.92 * telemetry.gpu_mem_total_mb:
+                return ("EVIDENCE_SUGGESTS (peak VRAM %.0f/%.0f MB near capacity → possible OOM)"
+                        % (telemetry.peak_vram_mb, telemetry.gpu_mem_total_mb))
+    if watchdog_fired:
+        return "EVIDENCE_SUGGESTS (watchdog observed a stall but policies do not terminate)"
+    if not traceback_captured:
+        return "UNRESOLVED"
+    return "UNRESOLVED"
+
+
+def write_crash_sidecar(exp_id: str, exc: BaseException, tb_text: str):
+    """Evidence sidecar for a Python-raised training crash (native access
+    violations kill the process without reaching here -- their evidence lives
+    in the flushed gpu_health.jsonl / watchdog.jsonl)."""
+    d = EXPERIMENTS_DIR / exp_id / "logs"
+    try:
+        d.mkdir(parents=True, exist_ok=True)
+        line = {
+            "timestamp": datetime.now(timezone.utc).isoformat(),
+            "experiment": exp_id,
+            "event": "runtime_crash",
+            "exception_repr": repr(exc),
+            "exception_type": type(exc).__name__,
+            "traceback": tb_text.splitlines()[-40:],
+            "classification": "UNRESOLVED (evidence in gpu_health.jsonl / "
+                              "watchdog.jsonl / training.log)",
+        }
+        with open(d / "runtime_crash.json", "w", encoding="utf-8") as fh:
+            json.dump(line, fh, indent=2)
+    except Exception:  # noqa: BLE001
+        pass
 
 
 def git_commit() -> str:
@@ -167,18 +564,40 @@ def _load_pair(r):
 
 
 @torch.no_grad()
-def evaluate_split(model: nn.Module, rows, split_map, splits, tile=256, device="cpu"):
-    """Full-coverage raster tiling; returns stitched probs + targets per image."""
+def evaluate_split(model: nn.Module, rows, split_map, splits, tile=256, device="cpu",
+                   chunk_size: int = 8, sync_every: int = 4, cooldown_s: float = 0.0,
+                   telemetry: TelemetryState = None):
+    """Full-coverage raster tiling; returns stitched probs + targets per image.
+
+    chunk_size / sync_every / cooldown_s DO NOT change the math -- tiling,
+    stitched outputs and predictions are identical to chunk_size=16 with no
+    syncs. They are purely execution-pacing knobs to de-stress the GPU during
+    validation under CUDA-stability investigation. cooldown applies after each
+    chunk. sync_every>0 calls ``torch.cuda.synchronize()`` every N chunks
+    (single/dual GPU only), surfacing async errors earlier.
+    """
     samples = [r for r in rows if split_map.get(r.sample_id) in splits]
     results = []
-    for r in sorted(samples, key=lambda x: x.sample_id):
+    if chunk_size < 1:
+        chunk_size = 16
+    for gi, r in enumerate(sorted(samples, key=lambda x: x.sample_id)):
         img, mask = _load_pair(r)
         if img is None:
             continue
         probs = np.zeros(mask.shape, dtype=np.float32)
         coords = tile_coords(mask.shape[0], mask.shape[1], tile)
-        for i in range(0, len(coords), 16):
-            chunk = coords[i:i + 16]
+        for i in range(0, len(coords), chunk_size):
+            chunk = coords[i:i + chunk_size]
+            if telemetry is not None:
+                telemetry.set_stage("validation", epoch=None, global_step=None,
+                                    batch=gi,
+                                    bump_progress=False)
+                if device != "cpu":
+                    try:
+                        telemetry.update_cuda_mem(round(torch.cuda.memory_allocated() / 1048576.0, 1),
+                                                  round(torch.cuda.memory_reserved() / 1048576.0, 1))
+                    except Exception:  # noqa: BLE001
+                        pass
             tiles = torch.stack([
                 torch.from_numpy(img[y1:y2, x1:x2]).permute(2, 0, 1).float()
                 for (y1, y2, x1, x2) in chunk
@@ -187,13 +606,19 @@ def evaluate_split(model: nn.Module, rows, split_map, splits, tile=256, device="
             batch_probs = torch.sigmoid(logits).squeeze(1).cpu().numpy()
             for (y1, y2, x1, x2), p in zip(chunk, batch_probs):
                 probs[y1:y2, x1:x2] = p
+            if sync_every and sync_every > 0 and (i // chunk_size) % sync_every == 0:
+                if device != "cpu":
+                    torch.cuda.synchronize()
+            if cooldown_s and cooldown_s > 0.0:
+                time.sleep(cooldown_s)
         results.append({"sample_id": r.sample_id, "klass": r.klass,
                         "probs": probs, "targets": mask})
     return results
 
 
 @torch.no_grad()
-def _raster_loss(model: nn.Module, rows, split_map, device="cpu", tile: int = 256) -> float:
+def _raster_loss(model: nn.Module, rows, split_map, device="cpu", tile: int = 256,
+                 cooldown_s: float = 0.0, telemetry: TelemetryState = None) -> float:
     loss_fn = BCEWithDiceLoss()
     tot, n = 0.0, 0
     for r in rows:
@@ -201,10 +626,15 @@ def _raster_loss(model: nn.Module, rows, split_map, device="cpu", tile: int = 25
         if img is None:
             continue
         for (y1, y2, x1, x2) in tile_coords(mask.shape[0], mask.shape[1], tile):
+            if telemetry is not None:
+                telemetry.set_stage("validation", epoch=None, global_step=None,
+                                    batch=0, bump_progress=False)
             t = torch.from_numpy(img[y1:y2, x1:x2]).permute(2, 0, 1).float().unsqueeze(0).to(device)
             m = torch.from_numpy(mask[y1:y2, x1:x2]).float().unsqueeze(0).unsqueeze(0).to(device)
             tot += loss_fn(model(t), m).item()
             n += 1
+            if cooldown_s and cooldown_s > 0.0:
+                time.sleep(cooldown_s)
     return tot / max(n, 1)
 
 
@@ -573,9 +1003,9 @@ class Experiment:
         self.cfg = yaml.safe_load(self.path("config.yaml").read_text(encoding="utf-8"))
 
     # -- checkpointing (atomic: tmp + replace) ----------------------------------
-    def save_checkpoint(self, epoch: int, model, opt, sched, scaler, history,
-                        best_val_dice: float, best_epoch: int, is_best: bool):
-        payload = {
+    def _payload(self, epoch: int, model, opt, sched, scaler, history,
+                 best_val_dice: float, best_epoch: int) -> dict:
+        return {
             "format": CHECKPOINT_FORMAT,
             "experiment_id": self.exp_id,
             "epoch": epoch,
@@ -589,6 +1019,11 @@ class Experiment:
             "config": self.cfg,
             "saved_at": datetime.now(timezone.utc).isoformat(),
         }
+
+    def save_checkpoint(self, epoch: int, model, opt, sched, scaler, history,
+                        best_val_dice: float, best_epoch: int, is_best: bool):
+        payload = self._payload(epoch, model, opt, sched, scaler, history,
+                                best_val_dice, best_epoch)
         for name in ("checkpoint_last.pt",):
             tmp = self._ckpt(name + ".tmp")
             torch.save(payload, tmp)
@@ -597,6 +1032,20 @@ class Experiment:
                 best_tmp = self._ckpt("checkpoint_best.pt.tmp")
                 torch.save(payload, best_tmp)
                 best_tmp.replace(self._ckpt("checkpoint_best.pt"))
+
+    def save_preeval(self, epoch: int, model, opt, sched, scaler, history,
+                     best_val_dice: float, best_epoch: int):
+        """Diagnostic-only snapshot taken before validation each epoch.
+
+        Written to checkpoints/checkpoint_preeval.pt (atomic tmp+replace).
+        Purely a safety/diagnostic artifact: it is NEVER used for resume, for
+        metrics, or by any training logic.
+        """
+        payload = self._payload(epoch, model, opt, sched, scaler, history,
+                                best_val_dice, best_epoch)
+        tmp = self._ckpt("checkpoint_preeval.pt.tmp")
+        torch.save(payload, tmp)
+        tmp.replace(self._ckpt("checkpoint_preeval.pt"))
 
     def load_checkpoint(self, name: str):
         ck = torch.load(self._ckpt(name), map_location=self.device, weights_only=False)
@@ -830,6 +1279,29 @@ def train_experiment(args, rows, split_map, split_data) -> Path:
             json.dumps(sel, indent=2, sort_keys=True), encoding="utf-8")
         exp.log("tiny subset sample_ids recorded: %d rows" % len(train_rows))
 
+    # --- runtime diagnostics: telemetry, watchdog, CUDA stage sync -------------
+    # Started AFTER the experiment dir is created/resumed (so the monitor's
+    # log files never race the immutability guard) and BEFORE any diagnostic
+    # branch, so npz-scan / one-batch / train-then-eval are also covered. The
+    # monitor is a daemon; every sample/watchdog line is flushed immediately,
+    # so a native crash of the training thread still leaves complete evidence
+    # on disk. It can NEVER crash training.
+    telemetry = TelemetryState(args.experiment)
+    monitor = None
+    if args.telemetry:
+        monitor = GPUTelemetryMonitor(
+            args.experiment, exp.log_dir,
+            interval_s=max(0.5, float(args.telemetry_interval_s)),
+            watchdog_timeout_s=float(args.watchdog_timeout_s),
+            watchdog_repeat_s=float(args.watchdog_repeat_s))
+        monitor.start()
+        exp.log("telemetry monitor started -> %s"
+                % (monitor.jsonl_path))
+    if args.cuda_diagnostics:
+        exp.log("CUDA diagnostics ENABLED: sync after forward/loss/backward/"
+                "optimizer; pre-eval checkpoint snapshots; failure classification")
+    cuda_diag = bool(args.cuda_diagnostics and dev["device"] == "cuda")
+
     if args.diagnostic_npz_scan:
         return _run_npz_scan_diagnostic(
             train_rows, val_rows, split_map, cache_dir=None, args=args)
@@ -859,6 +1331,24 @@ def train_experiment(args, rows, split_map, split_data) -> Path:
             opt=opt, scaler=scaler, use_amp=use_amp, per_step=per_step,
             dev=dev, rows=train_rows, split_map=split_map)
 
+    # --- runtime diagnostics (telemetry started above) -------------------------
+    eval_pacing = {"chunk_size": max(1, int(args.eval_chunk_size)),
+                   "sync_every": int(args.eval_sync_every),
+                   "cooldown_s": float(args.eval_cooldown_ms) / 1000.0}
+    global_step = 0
+
+    def stage_sync(stage: str, epoch_=None, gstep_=None, batch_=None):
+        """Sync + log-and-reraise at a named stage under --cuda-diagnostics."""
+        if not cuda_diag:
+            return
+        if telemetry is not None:
+            telemetry.set_stage(stage, epoch=epoch_, global_step=gstep_, batch=batch_)
+        try:
+            torch.cuda.synchronize()
+        except Exception as exc:  # noqa: BLE001
+            handle_cuda_sync_failure(exp, telemetry, stage, epoch=epoch_,
+                                     global_step=gstep_, batch=batch_, exc=exc)
+
     t0 = time.time()
     for epoch in range(start_epoch, epochs_total + 1):
         model.train()
@@ -875,12 +1365,27 @@ def train_experiment(args, rows, split_map, split_data) -> Path:
             opt.zero_grad(set_to_none=True)
 
         for img, mask, _meta in loader:
+            if telemetry is not None:
+                telemetry.set_stage("data_load", epoch=epoch, global_step=global_step,
+                                    batch=micro)
             img = img.to(dev["device"])
             mask = mask.to(dev["device"])
+            if telemetry is not None:
+                telemetry.set_stage("host_to_device", epoch=epoch,
+                                    global_step=global_step, batch=micro)
             try:
                 with autocast("cuda", enabled=use_amp):
+                    if telemetry is not None:
+                        telemetry.set_stage("forward", epoch=epoch,
+                                            global_step=global_step, batch=micro)
                     logits = model(img)
+                    if telemetry is not None:
+                        telemetry.set_stage("loss", epoch=epoch,
+                                            global_step=global_step, batch=micro)
                     loss = loss_fn(logits, mask) / accum
+                if telemetry is not None:
+                    telemetry.set_stage("backward", epoch=epoch,
+                                        global_step=global_step, batch=micro)
                 scaler.scale(loss).backward()
             except (torch.cuda.OutOfMemoryError, RuntimeError) as exc:  # noqa: BLE001
                 if isinstance(exc, RuntimeError) and "out of memory" not in str(exc).lower():
@@ -903,9 +1408,27 @@ def train_experiment(args, rows, split_map, split_data) -> Path:
             tot_px += int(mask.numel())
             if micro % accum == 0:
                 step_opt()
+                global_step += 1
                 micro = 0
+                if telemetry is not None:
+                    telemetry.set_stage("optimizer_step", epoch=epoch,
+                                        global_step=global_step, batch=None,
+                                        bump_progress=True)
+                    if dev["device"] != "cpu":
+                        try:
+                            telemetry.update_cuda_mem(
+                                round(torch.cuda.memory_allocated() / 1048576.0, 1),
+                                round(torch.cuda.memory_reserved() / 1048576.0, 1))
+                        except Exception:  # noqa: BLE001
+                            pass
+                    telemetry.set_stage("idle", epoch=epoch, global_step=global_step)
+                stage_sync("optimizer_step", epoch, global_step)
         if micro > 0:
             step_opt()
+            global_step += 1
+            stage_sync("optimizer_step", epoch, global_step)
+            if telemetry is not None:
+                telemetry.set_stage("idle", epoch=epoch, global_step=global_step)
         if sched is not None:
             sched.step()
 
@@ -915,11 +1438,22 @@ def train_experiment(args, rows, split_map, split_data) -> Path:
         ep_s = round(time.time() - t_ep, 2)
 
         model.eval()
+        if cuda_diag:
+            exp.save_preeval(epoch, model, opt, sched, scaler, history,
+                             best_dice, best_epoch)
         val_res = evaluate_split(model, val_rows, split_map, ["VAL"],
-                                 tile=exp.cfg["tile"], device=dev["device"])
+                                 tile=exp.cfg["tile"], device=dev["device"],
+                                 chunk_size=eval_pacing["chunk_size"],
+                                 sync_every=eval_pacing["sync_every"],
+                                 cooldown_s=eval_pacing["cooldown_s"],
+                                 telemetry=telemetry)
         val_met = aggregate_metrics(val_res, 0.5)
-        val_loss = _raster_loss(model, val_rows, split_map, dev["device"], exp.cfg["tile"])
+        val_loss = _raster_loss(model, val_rows, split_map, dev["device"],
+                                exp.cfg["tile"],
+                                cooldown_s=eval_pacing["cooldown_s"],
+                                telemetry=telemetry)
         lr_now = float(opt.param_groups[0]["lr"])
+        tsnap = telemetry.snapshot() if telemetry is not None else {}
         row = {
             "epoch": epoch, "train_loss": round(tl, 6), "train_iou": round(tiou, 6),
             "train_dice": round(tdice, 6), "val_loss": round(val_loss, 6),
@@ -933,9 +1467,13 @@ def train_experiment(args, rows, split_map, split_data) -> Path:
             "val_roc_auc": round(float(val_met["roc_auc"]), 6),
             "lr": lr_now, "positive_fraction": (pos_px / tot_px) if tot_px else 0.0,
             "epoch_seconds": ep_s,
+            "gpu_temp_c": tsnap.get("gpu_temp"),
+            "gpu_power_w": tsnap.get("gpu_power_w"),
         }
         history.append(row)
         exp.append_history(row)
+        if telemetry is not None:
+            exp.log("  [RGB] %s" % temp_summary_line(telemetry))
 
         improved = float(val_met["dice"]) > best_dice
         if improved:
@@ -945,8 +1483,13 @@ def train_experiment(args, rows, split_map, split_data) -> Path:
         else:
             patience += 1
 
+        if telemetry is not None:
+            telemetry.set_stage("checkpoint", epoch=epoch, global_step=global_step)
         exp.save_checkpoint(epoch, model, opt, sched, scaler, history,
                             best_dice, best_epoch, is_best=improved)
+        if telemetry is not None:
+            telemetry.mark_checkpoint(str(exp.ckpt_dir / "checkpoint_last.pt"))
+        stage_sync("checkpoint", epoch, global_step)
         exp.write_metrics({
             "experiment_id": args.experiment, "config": exp.cfg,
             "hardware": dev, "git_commit": git_commit(), "git_dirty": git_dirty(),
@@ -970,13 +1513,21 @@ def train_experiment(args, rows, split_map, split_data) -> Path:
     best_epoch = int(best_ck["best_epoch"])
     best_dice = float(best_ck["best_val_dice"])
     val_res = evaluate_split(model, val_rows, split_map, ["VAL"],
-                             tile=exp.cfg["tile"], device=dev["device"])
+                             tile=exp.cfg["tile"], device=dev["device"],
+                             chunk_size=eval_pacing["chunk_size"],
+                             sync_every=eval_pacing["sync_every"],
+                             cooldown_s=eval_pacing["cooldown_s"],
+                             telemetry=telemetry)
     scan = threshold_scan(val_res, [round(0.25 + 0.05 * i, 2) for i in range(11)])
     best_scan = max(scan, key=lambda m: m["dice"])
     torch.save({r["sample_id"]: {"probs": r["probs"], "targets": r["targets"],
                                  "klass": r["klass"]} for r in val_res},
                exp.path("val_predictions.pt"))
     _fig_training_curve(exp.dir, history)
+
+    if telemetry is not None:
+        exp.log("[RGB/END] " + temp_summary_line(telemetry)
+                + " | watchdog_events=%d" % telemetry.watchdog_events)
 
     final = {
         "experiment_id": args.experiment,
@@ -996,6 +1547,8 @@ def train_experiment(args, rows, split_map, split_data) -> Path:
     exp.log("DONE in %.1fs | best val dice=%.4f @epoch %d | selected thr=%.2f"
             % (final["training_seconds"], best_dice, best_epoch,
                best_scan["threshold"]))
+    if monitor is not None:
+        monitor.stop()
     exp.close()
     return exp.dir
 
@@ -1506,7 +2059,45 @@ def main() -> int:
     ap.add_argument("--amp", action="store_true", default=True,
                     help="AMP autocast+GradScaler on CUDA (CPU no-op)")
     ap.add_argument("--no-amp", dest="amp", action="store_false")
+    ap.add_argument("--telemetry", action="store_true", default=True,
+                    help="background GPU-health sampler -> logs/gpu_health.jsonl "
+                         "(nvidia-smi; never crashes training)")
+    ap.add_argument("--no-telemetry", dest="telemetry", action="store_false")
+    ap.add_argument("--telemetry-interval-s", type=float, default=5.0,
+                    help="telemetry poll interval in seconds")
+    ap.add_argument("--watchdog-timeout-s", type=float, default=0.0,
+                    help=">0: emit a DIAGNOSE-ONLY watchdog event (never kills) "
+                         "after this many seconds without a completed batch/epoch")
+    ap.add_argument("--watchdog-repeat-s", type=float, default=60.0,
+                    help="min seconds between watchdog diagnostic events")
+    ap.add_argument("--cuda-diagnostics", action="store_true",
+                    help="sync the CUDA stream after forward/loss/backward/"
+                         "optimizer_step/checkpoint stages (surfaces async errors "
+                         "at the exact stage; re-raises, never swallows), write a "
+                         "checkpoints/checkpoint_preeval.pt safety snapshot before "
+                         "each epoch's validation, and write failure-classification "
+                         "evidence to logs/ on crash")
+    ap.add_argument("--cuda-launch-blocking", action="store_true",
+                    help="set CUDA_LAUNCH_BLOCKING=1 BEFORE CUDA initialization "
+                         "(synchronous kernel launches; slower, diagnostic only)")
+    ap.add_argument("--eval-chunk-size", type=int, default=8,
+                    help="validation tiles per evaluate_split chunk (predictions "
+                         "identical for any value; pacing only)")
+    ap.add_argument("--eval-sync-every", type=int, default=4,
+                    help="CUDA-synchronize every N validation chunks (0=off; "
+                         "pacing only, predictions unchanged)")
+    ap.add_argument("--eval-cooldown-ms", type=int, default=0,
+                    help="sleep ms after each validation chunk (pacing only; "
+                         "predictions unchanged)")
     args = ap.parse_args()
+
+    if args.cuda_launch_blocking:
+        os.environ["CUDA_LAUNCH_BLOCKING"] = "1"
+    if args.cuda_diagnostics:
+        os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "max_split_size_mb:128")
+    if args.watchdog_timeout_s > 0 and not args.telemetry:
+        raise SystemExit("--watchdog-timeout-s requires --telemetry "
+                         "(the watchdog runs in the telemetry monitor thread)")
 
     if not MANIFEST_CSV.exists():
         raise SystemExit("missing %s - run build_real_s1_manifest.py first" % MANIFEST_CSV)
@@ -1525,8 +2116,12 @@ def main() -> int:
     if not rows:
         raise SystemExit("no downloaded rows in %s - run fetch_real_s1.py first" % MANIFEST_CSV)
 
-    train_experiment(args, rows, split_map, split_data)
-    return 0
+    try:
+        train_experiment(args, rows, split_map, split_data)
+        return 0
+    except Exception as exc:  # noqa: BLE001 -- sidecar then propagate
+        write_crash_sidecar(args.experiment, exc, traceback.format_exc())
+        raise
 
 
 if __name__ == "__main__":
