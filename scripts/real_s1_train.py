@@ -127,7 +127,7 @@ def device_info(force: str = "auto") -> dict:
 # Runtime diagnostics: stage tracking, GPU telemetry, watchdog, CUDA sync
 # --------------------------------------------------------------------------- #
 STAGES = ("data_load", "host_to_device", "forward", "loss", "backward",
-          "optimizer_step", "validation", "checkpoint", "idle")
+          "optimizer_step", "validation", "checkpoint", "thermal_pause", "idle")
 
 
 class TelemetryState:
@@ -566,10 +566,53 @@ def _load_pair(r):
         return None, None
 
 
+def make_thermal_guard(telemetry: "TelemetryState", log, pause_c: float,
+                       resume_c: float, max_wait_s: float = 600.0):
+    """Return a no-arg pacing hook that blocks while the GPU is hot, else None.
+
+    Reads the temperature the telemetry monitor thread already samples. When
+    it is >= ``pause_c`` the caller sleeps until it is <= ``resume_c`` (or
+    ``max_wait_s`` elapses, logged). Pure execution pacing: it never changes
+    data order, math, or outputs. Disabled when pause_c<=0 or no telemetry.
+    """
+    if telemetry is None or not pause_c or pause_c <= 0:
+        return None
+    resume_c = min(float(resume_c), float(pause_c))
+    stats = {"pauses": 0, "paused_s": 0.0}
+
+    def guard() -> None:
+        t = telemetry.gpu_temp
+        if t is None or t < pause_c:
+            return
+        prev = telemetry.stage
+        telemetry.set_stage("thermal_pause")
+        t0 = time.time()
+        while True:
+            time.sleep(2.0)
+            telemetry.set_stage("thermal_pause", bump_progress=True)  # not a stall
+            t_now = telemetry.gpu_temp
+            waited = time.time() - t0
+            if t_now is not None and t_now <= resume_c:
+                break
+            if waited >= max_wait_s:
+                log("  [thermal] still %s C after %.0fs pause; continuing" % (t_now, waited))
+                break
+        dt = time.time() - t0
+        stats["pauses"] += 1
+        stats["paused_s"] += dt
+        if stats["pauses"] <= 5 or stats["pauses"] % 50 == 0:
+            log("  [thermal] pause #%d: %s C >= %.0f -> %s C after %.0fs (total %.0fs)"
+                % (stats["pauses"], t, pause_c, telemetry.gpu_temp, dt, stats["paused_s"]))
+        telemetry.set_stage(prev)
+
+    guard.stats = stats
+    return guard
+
+
 @torch.no_grad()
 def evaluate_split(model: nn.Module, rows, split_map, splits, tile=256, device="cpu",
                    chunk_size: int = 8, sync_every: int = 4, cooldown_s: float = 0.0,
-                   telemetry: TelemetryState = None):
+                   telemetry: TelemetryState = None, throttle=None):
     """Full-coverage raster tiling; returns stitched probs + targets per image.
 
     chunk_size / sync_every / cooldown_s DO NOT change the math -- tiling,
@@ -614,6 +657,8 @@ def evaluate_split(model: nn.Module, rows, split_map, splits, tile=256, device="
                     torch.cuda.synchronize()
             if cooldown_s and cooldown_s > 0.0:
                 time.sleep(cooldown_s)
+            if throttle is not None:
+                throttle()
         results.append({"sample_id": r.sample_id, "klass": r.klass,
                         "probs": probs, "targets": mask})
     return results
@@ -621,7 +666,8 @@ def evaluate_split(model: nn.Module, rows, split_map, splits, tile=256, device="
 
 @torch.no_grad()
 def _raster_loss(model: nn.Module, rows, split_map, device="cpu", tile: int = 256,
-                 cooldown_s: float = 0.0, telemetry: TelemetryState = None) -> float:
+                 cooldown_s: float = 0.0, telemetry: TelemetryState = None,
+                 throttle=None) -> float:
     loss_fn = BCEWithDiceLoss()
     tot, n = 0.0, 0
     for r in rows:
@@ -638,6 +684,8 @@ def _raster_loss(model: nn.Module, rows, split_map, device="cpu", tile: int = 25
             n += 1
             if cooldown_s and cooldown_s > 0.0:
                 time.sleep(cooldown_s)
+            if throttle is not None:
+                throttle()
     return tot / max(n, 1)
 
 
@@ -1072,18 +1120,40 @@ class Experiment:
                 best_tmp.replace(self._ckpt("checkpoint_best.pt"))
 
     def save_preeval(self, epoch: int, model, opt, sched, scaler, history,
-                     best_val_dice: float, best_epoch: int):
-        """Diagnostic-only snapshot taken before validation each epoch.
+                     best_val_dice: float, best_epoch: int, train_stats: dict = None):
+        """Snapshot taken after an epoch's training, before its validation.
 
-        Written to checkpoints/checkpoint_preeval.pt (atomic tmp+replace).
-        Purely a safety/diagnostic artifact: it is NEVER used for resume, for
-        metrics, or by any training logic.
+        Written to checkpoints/checkpoint_preeval.pt (atomic tmp+replace). If
+        the process dies during validation, ``--resume`` restores this state
+        and re-runs ONLY that epoch's validation (``eval_pending_checkpoint``)
+        instead of discarding the epoch. ``train_stats`` holds the epoch's
+        measured train metrics so the history row is identical to an
+        uninterrupted run. Never used for metrics itself.
         """
         payload = self._payload(epoch, model, opt, sched, scaler, history,
                                 best_val_dice, best_epoch)
+        if train_stats is not None:
+            payload["train_stats"] = dict(train_stats)
         tmp = self._ckpt("checkpoint_preeval.pt.tmp")
         torch.save(payload, tmp)
         tmp.replace(self._ckpt("checkpoint_preeval.pt"))
+
+    def has_preeval(self) -> bool:
+        return self._ckpt("checkpoint_preeval.pt").exists()
+
+    def eval_pending_checkpoint(self, last_ck):
+        """Pre-eval snapshot for the epoch right after ``last_ck``, else None.
+
+        Only a snapshot whose epoch == last completed epoch + 1 and that carries
+        ``train_stats`` qualifies; anything else is stale and ignored.
+        """
+        if not self.has_preeval():
+            return None
+        ck = self.load_checkpoint("checkpoint_preeval.pt")
+        want = (int(last_ck["epoch"]) if last_ck is not None else 0) + 1
+        if int(ck.get("epoch", -1)) != want or "train_stats" not in ck:
+            return None
+        return ck
 
     def load_checkpoint(self, name: str):
         ck = torch.load(self._ckpt(name), map_location=self.device, weights_only=False)
@@ -1229,9 +1299,17 @@ def train_experiment(args, rows, split_map, split_data) -> Path:
         if args.epochs:
             exp.cfg["epochs"] = args.epochs
     elif state == "partial":
-        if args.new:
+        if args.resume and exp.has_preeval():
+            # epoch 1 trained but died during validation: resume at its eval
+            exp.load_config()
+            exp.verify_hashes()
+            if args.epochs:
+                exp.cfg["epochs"] = args.epochs
+        elif args.new:
             exp.log("partial experiment dir; --new rewrites sidecars (no checkpoints).")
             exp.cfg = fresh_cfg()
+            if exp.has_preeval():  # belongs to the abandoned start; never resume it
+                exp._ckpt("checkpoint_preeval.pt").unlink()
         else:
             raise SystemExit("experiment %r exists but has no checkpoint (partial). "
                              "Pass --new to restart it, or inspect the dir first."
@@ -1298,21 +1376,26 @@ def train_experiment(args, rows, split_map, split_data) -> Path:
     history = []
     start_epoch = 1
     best_dice, best_epoch, patience = -1.0, 0, 0
-    if resume_ck is not None:
-        exp.reconcile_history(int(resume_ck["epoch"]))
-        model.load_state_dict(resume_ck["model_state_dict"])
-        opt.load_state_dict(resume_ck["optimizer_state_dict"])
-        if sched is not None and (sched_st := resume_ck.get("scheduler_state_dict")):
+    eval_pending = exp.eval_pending_checkpoint(resume_ck) if args.resume else None
+    load_ck = eval_pending if eval_pending is not None else resume_ck
+    if load_ck is not None:
+        done_epoch = int(load_ck["epoch"]) - (1 if eval_pending is not None else 0)
+        exp.reconcile_history(done_epoch)
+        model.load_state_dict(load_ck["model_state_dict"])
+        opt.load_state_dict(load_ck["optimizer_state_dict"])
+        if sched is not None and (sched_st := load_ck.get("scheduler_state_dict")):
             sched.load_state_dict(sched_st)
-        if scaler_st := resume_ck.get("scaler_state_dict"):
+        if scaler_st := load_ck.get("scaler_state_dict"):
             scaler.load_state_dict(scaler_st)
-        start_epoch = int(resume_ck["epoch"]) + 1
-        best_dice = float(resume_ck["best_val_dice"])
-        best_epoch = int(resume_ck["best_epoch"])
-        history = resume_ck["history"]
+        start_epoch = done_epoch + 1
+        best_dice = float(load_ck["best_val_dice"])
+        best_epoch = int(load_ck["best_epoch"])
+        history = load_ck["history"]
         patience = max(0, start_epoch - 1 - best_epoch)
-        exp.log("RESUMED at epoch %d (best val dice=%.4f @epoch %d)"
-                % (start_epoch, best_dice, best_epoch))
+        exp.log("RESUMED at epoch %d (best val dice=%.4f @epoch %d)%s"
+                % (start_epoch, best_dice, best_epoch,
+                   " -- training already done, re-running its VALIDATION from "
+                   "checkpoint_preeval.pt" if eval_pending is not None else ""))
     elif state == "partial" and args.new:
         exp.log("NEW start at epoch 1 (rewrote sidecars)")
         exp.write_hashes()
@@ -1390,6 +1473,22 @@ def train_experiment(args, rows, split_map, split_data) -> Path:
                    "sync_every": int(args.eval_sync_every),
                    "cooldown_s": float(args.eval_cooldown_ms) / 1000.0}
     global_step = 0
+    train_cooldown_s = max(0.0, float(args.train_cooldown_ms) / 1000.0)
+    thermal = make_thermal_guard(telemetry if args.telemetry else None, exp.log, float(args.thermal_pause_c),
+                                 float(args.thermal_resume_c),
+                                 float(args.thermal_max_wait_s))
+    if args.thermal_pause_c > 0 and thermal is None:
+        exp.log("WARNING: --thermal-pause-c set but telemetry is off; guard disabled")
+    exp.log("pacing: train_cooldown_ms=%d eval_cooldown_ms=%d thermal_pause_c=%s "
+            "thermal_resume_c=%s (execution pacing only; math unchanged)"
+            % (args.train_cooldown_ms, args.eval_cooldown_ms,
+               args.thermal_pause_c if thermal else "off", args.thermal_resume_c))
+
+    def pace() -> None:
+        if train_cooldown_s:
+            time.sleep(train_cooldown_s)
+        if thermal is not None:
+            thermal()
 
     def stage_sync(stage: str, epoch_=None, gstep_=None, batch_=None):
         """Sync + log-and-reraise at a named stage under --cuda-diagnostics."""
@@ -1405,6 +1504,8 @@ def train_experiment(args, rows, split_map, split_data) -> Path:
 
     t0 = time.time()
     for epoch in range(start_epoch, epochs_total + 1):
+        # resumed mid-epoch: training already ran, only validation is pending
+        skip_train = eval_pending is not None and epoch == int(eval_pending["epoch"])
         model.train()
         tot, n = 0.0, 0
         tp, fp, fn = 0, 0, 0
@@ -1418,7 +1519,7 @@ def train_experiment(args, rows, split_map, split_data) -> Path:
             scaler.update()
             opt.zero_grad(set_to_none=True)
 
-        for img, mask, _meta in loader:
+        for img, mask, _meta in (() if skip_train else loader):
             if telemetry is not None:
                 telemetry.set_stage("data_load", epoch=epoch, global_step=global_step,
                                     batch=micro)
@@ -1477,13 +1578,14 @@ def train_experiment(args, rows, split_map, split_data) -> Path:
                             pass
                     telemetry.set_stage("idle", epoch=epoch, global_step=global_step)
                 stage_sync("optimizer_step", epoch, global_step)
+                pace()
         if micro > 0:
             step_opt()
             global_step += 1
             stage_sync("optimizer_step", epoch, global_step)
             if telemetry is not None:
                 telemetry.set_stage("idle", epoch=epoch, global_step=global_step)
-        if sched is not None:
+        if sched is not None and not skip_train:  # restored state is post-step
             sched.step()
 
         tl = tot / max(n, 1)
@@ -1492,20 +1594,30 @@ def train_experiment(args, rows, split_map, split_data) -> Path:
         ep_s = round(time.time() - t_ep, 2)
 
         model.eval()
-        if cuda_diag:
+        if skip_train:
+            ts = eval_pending["train_stats"]
+            tl, tiou, tdice = ts["train_loss"], ts["train_iou"], ts["train_dice"]
+            ep_s, pos_px, tot_px = ts["epoch_seconds"], ts["pos_px"], ts["tot_px"]
+            global_step = int(ts.get("global_step", global_step))
+            eval_pending = None
+        else:
             exp.save_preeval(epoch, model, opt, sched, scaler, history,
-                             best_dice, best_epoch)
+                             best_dice, best_epoch,
+                             train_stats={"train_loss": tl, "train_iou": tiou,
+                                          "train_dice": tdice, "epoch_seconds": ep_s,
+                                          "pos_px": pos_px, "tot_px": tot_px,
+                                          "global_step": global_step})
         val_res = evaluate_split(model, val_rows, split_map, ["VAL"],
                                  tile=exp.cfg["tile"], device=dev["device"],
                                  chunk_size=eval_pacing["chunk_size"],
                                  sync_every=eval_pacing["sync_every"],
                                  cooldown_s=eval_pacing["cooldown_s"],
-                                 telemetry=telemetry)
+                                 telemetry=telemetry, throttle=thermal)
         val_met = aggregate_metrics(val_res, 0.5)
         val_loss = _raster_loss(model, val_rows, split_map, dev["device"],
                                 exp.cfg["tile"],
                                 cooldown_s=eval_pacing["cooldown_s"],
-                                telemetry=telemetry)
+                                telemetry=telemetry, throttle=thermal)
         lr_now = float(opt.param_groups[0]["lr"])
         tsnap = telemetry.snapshot() if telemetry is not None else {}
         row = {
@@ -1571,7 +1683,7 @@ def train_experiment(args, rows, split_map, split_data) -> Path:
                              chunk_size=eval_pacing["chunk_size"],
                              sync_every=eval_pacing["sync_every"],
                              cooldown_s=eval_pacing["cooldown_s"],
-                             telemetry=telemetry)
+                             telemetry=telemetry, throttle=thermal)
     scan = threshold_scan(val_res, [round(0.25 + 0.05 * i, 2) for i in range(11)])
     best_scan = max(scan, key=lambda m: m["dice"])
     torch.save({r["sample_id"]: {"probs": r["probs"], "targets": r["targets"],
@@ -2147,6 +2259,16 @@ def main() -> int:
     ap.add_argument("--eval-cooldown-ms", type=int, default=0,
                     help="sleep ms after each validation chunk (pacing only; "
                          "predictions unchanged)")
+    ap.add_argument("--train-cooldown-ms", type=int, default=0,
+                    help="sleep ms after each optimizer step (pacing only; "
+                         "lowers GPU duty cycle, math unchanged)")
+    ap.add_argument("--thermal-pause-c", type=float, default=0.0,
+                    help="pause training/validation while GPU temp >= this "
+                         "(needs telemetry; 0=off)")
+    ap.add_argument("--thermal-resume-c", type=float, default=80.0,
+                    help="resume once GPU temp <= this after a thermal pause")
+    ap.add_argument("--thermal-max-wait-s", type=float, default=600.0,
+                    help="longest single thermal pause before continuing anyway")
     args = ap.parse_args()
 
     if args.cuda_launch_blocking:

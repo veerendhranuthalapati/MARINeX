@@ -3,13 +3,17 @@
 # each training attempt resumes from checkpoints/checkpoint_last.pt (per-epoch, atomic).
 # No metrics are produced here; all numbers come from scripts/real_s1_train.py.
 param(
-    [string]$Experiment = "full_20261104_seed42",
+    [string]$Experiment = "full_20261105_slow_seed42",
     [int]$MaxAttempts = 200,
-    [int]$CooldownS = 20,
+    [int]$CooldownS = 60,
+    # "Slow" thermal-safe pacing: pause while GPU >= 88 C until <= 80 C, plus
+    # short sleeps after each optimizer step / eval chunk. Pacing only.
     [string[]]$TrainArgs = @(
         "--epochs", "30", "--batch-size", "2", "--no-amp", "--crops", "4",
         "--val-max-scenes", "48", "--cuda-diagnostics",
-        "--eval-chunk-size", "4", "--eval-sync-every", "2", "--seed", "42"
+        "--eval-chunk-size", "4", "--eval-sync-every", "2", "--seed", "42",
+        "--train-cooldown-ms", "100", "--eval-cooldown-ms", "200",
+        "--thermal-pause-c", "88", "--thermal-resume-c", "80"
     )
 )
 $root = Split-Path $PSScriptRoot -Parent
@@ -35,7 +39,9 @@ if (Test-Path $awake) {
 }
 for ($i = 1; $i -le $MaxAttempts; $i++) {
     $ckpt = Join-Path $expDir "checkpoints\checkpoint_last.pt"
-    $mode = if (Test-Path $ckpt) { "--resume" } else { "--new" }
+    $pre = Join-Path $expDir "checkpoints\checkpoint_preeval.pt"
+    # preeval alone = epoch trained but died in validation -> resume at that eval
+    $mode = if ((Test-Path $ckpt) -or (Test-Path $pre)) { "--resume" } else { "--new" }
     $out = Join-Path $root "experiments\real_s1\${Experiment}_attempt$i.out.log"
     $err = Join-Path $root "experiments\real_s1\${Experiment}_attempt$i.err.log"
     Log "attempt $i mode=$mode"

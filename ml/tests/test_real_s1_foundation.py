@@ -377,3 +377,32 @@ def test_val_subset_is_stratified_deterministic_and_has_foreground():
     assert all(r.positive_pixels > 0 for r in sub if r.klass == "oil")
     assert len({r.sample_id for r in sub}) == 10
     assert mod._pick_val_subset(rows, 0) == sorted(rows, key=lambda r: r.sample_id)
+
+
+def test_thermal_guard_pauses_until_cool_and_restores_stage():
+    import importlib.util
+    spec = importlib.util.spec_from_file_location(
+        "_rt_train_thermal", Path(__file__).resolve().parents[2]
+        / "scripts" / "real_s1_train.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+
+    tel = mod.TelemetryState("t")
+    logs = []
+    assert mod.make_thermal_guard(tel, logs.append, 0, 80) is None   # off
+    assert mod.make_thermal_guard(None, logs.append, 88, 80) is None
+    guard = mod.make_thermal_guard(tel, logs.append, 88, 80, max_wait_s=30)
+    tel.set_stage("forward")
+    tel.gpu_temp = 70.0
+    guard()                                    # cool: returns immediately
+    assert guard.stats["pauses"] == 0
+    tel.gpu_temp = 90.0
+    real_sleep = mod.time.sleep
+    mod.time.sleep = lambda s: setattr(tel, "gpu_temp", 79.0)  # cools during pause
+    try:
+        guard()
+    finally:
+        mod.time.sleep = real_sleep
+    assert guard.stats["pauses"] == 1
+    assert tel.stage == "forward"
+    assert any("[thermal] pause #1" in m for m in logs)

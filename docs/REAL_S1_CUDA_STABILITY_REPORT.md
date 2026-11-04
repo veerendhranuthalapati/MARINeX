@@ -393,3 +393,20 @@ All times local (IST); telemetry timestamps in the jsonl are UTC.
    discards the whole epoch (~34 min of training in run c).
 3. `psutil` is missing from `.venv312` → telemetry `cpu_rss_mb` is null.
 4. Driver rollback (7.1) and RAM test (7.2) remain **PENDING USER ACTION**.
+
+### 8.4 Thermal-safe "slow" mode and resume-at-validation (2026-11-05)
+
+- `--thermal-pause-c / --thermal-resume-c / --thermal-max-wait-s`: training and
+  validation block while the telemetry-sampled GPU temperature is >= pause until it
+  is <= resume (logged as `[thermal] pause #N`; telemetry stage `thermal_pause`).
+- `--train-cooldown-ms`: sleep after every optimizer step. With `--eval-cooldown-ms`
+  these are execution pacing only — data order, math and outputs are unchanged.
+- `checkpoint_preeval.pt` is now written every epoch (not only under
+  `--cuda-diagnostics`) with the epoch's measured train stats. `--resume` with a
+  pre-eval snapshot for (last completed epoch + 1) restores it and re-runs only that
+  epoch's validation. Verified on CPU (tiny, 1 epoch): the resumed history row was
+  identical to the uninterrupted one in every metric column. The supervisor
+  resumes when either checkpoint exists.
+- Run `full_20261105_slow_seed42` started 2026-11-05 with a cooling pad and
+  `--train-cooldown-ms 100 --eval-cooldown-ms 200 --thermal-pause-c 88
+  --thermal-resume-c 80` (other args as in PHASE 8). Results: **PENDING EXPERIMENT**.
