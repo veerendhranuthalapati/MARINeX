@@ -289,3 +289,91 @@ def test_batch_probe_restores_model_weights():
     assert size >= 1
     for k, v in m.state_dict().items():
         assert torch.equal(v, before[k]), "weight %s changed by probe" % k
+
+def _npz_rows(tmp_path, specs):
+    """specs: [(sample_id, klass, n_positive_pixels)] -> ManifestRows on .npz."""
+    rows, split_map = [], {}
+    for sid, klass, npos in specs:
+        img = np.zeros((512, 512, 2), dtype=np.float32)
+        mask = np.zeros((512, 512), dtype=np.uint8)
+        if npos:
+            mask[300:300 + npos, 300] = 1
+        p = tmp_path / (sid + ".npz")
+        np.savez_compressed(p, img=img, mask=mask)
+        rows.append(manifest_build.ManifestRow(
+            sample_id=sid, klass=klass, source_record="r", source_doi="d",
+            archive="a", archive_member=sid, member_index=0,
+            dataset_split="train", parent_scene_id=sid, downloaded=True,
+            image_abs_path=str(p), positive_pixels=npos, width=512, height=512))
+        split_map[sid] = "TRAIN"
+    return rows, split_map
+
+
+def test_lazy_positive_scan_runs_once_per_item_even_without_positives(
+        tmp_path, monkeypatch):
+    """All-zero (no_oil/lookalike) masks must not trigger a mask re-decode on
+    every crop; the positive scan reuses the mask already loaded for the crop."""
+    import ml.data.real.dataset as dsmod
+    monkeypatch.setenv("MARINEX_SKIP_POSITIVE_PRECOMPUTE", "1")
+    rows, split_map = _npz_rows(tmp_path, [("a_oil", "oil", 5),
+                                           ("b_no", "no_oil", 0)])
+    calls = []
+    real = dsmod.load_npz_member
+    monkeypatch.setattr(dsmod, "load_npz_member",
+                        lambda p, m, dtype=None: calls.append((Path(p).stem, m))
+                        or real(p, m, dtype=dtype))
+    ds = RealS1Dataset(rows, ["TRAIN"], tile=256, split_map=split_map,
+                       crops_per_image=4, positive_fraction=0.5, cache_max=8)
+    assert calls == []  # no upfront scan when skipped
+    for i in range(len(ds)):
+        ds[i]
+    # exactly one img + one mask decode per scene, despite 4 crops each
+    assert sorted(calls) == sorted([("a_oil", "img.npy"), ("a_oil", "mask.npy"),
+                                    ("b_no", "img.npy"), ("b_no", "mask.npy")])
+    by_id = {it["sample_id"]: it for it in ds.items}
+    assert by_id["a_oil"]["pos_scanned"] and by_id["a_oil"]["pos_origins"]
+    assert by_id["b_no"]["pos_scanned"] and by_id["b_no"]["pos_origins"] == []
+
+
+def test_pair_cache_is_bounded_lru(tmp_path, monkeypatch):
+    monkeypatch.setenv("MARINEX_SKIP_POSITIVE_PRECOMPUTE", "1")
+    rows, split_map = _npz_rows(tmp_path, [("s0", "oil", 1), ("s1", "oil", 1),
+                                           ("s2", "oil", 1)])
+    ds = RealS1Dataset(rows, ["TRAIN"], tile=256, split_map=split_map,
+                       cache_max=2)
+    it = {x["sample_id"]: x for x in ds.items}
+    ds._get_pair(it["s0"]); ds._get_pair(it["s1"])
+    ds._get_pair(it["s0"])            # touch s0 -> s1 becomes least recent
+    ds._get_pair(it["s2"])            # evicts s1, not s0
+    assert list(ds._cache) == ["s0", "s2"]
+
+
+def test_val_subset_is_stratified_deterministic_and_has_foreground():
+    import importlib.util
+    from types import SimpleNamespace
+    spec = importlib.util.spec_from_file_location(
+        "_rt_train_valsub", Path(__file__).resolve().parents[2]
+        / "scripts" / "real_s1_train.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+
+    rows = []
+    for i in range(40):   # oil: only every 4th has foreground, none at the prefix
+        rows.append(SimpleNamespace(sample_id="oil_%03d" % i, klass="oil",
+                                    positive_pixels=(10 if i % 4 == 3 else 0)))
+    for i in range(30):
+        rows.append(SimpleNamespace(sample_id="lk_%03d" % i, klass="lookalike",
+                                    positive_pixels=0))
+    for i in range(30):
+        rows.append(SimpleNamespace(sample_id="no_%03d" % i, klass="no_oil",
+                                    positive_pixels=0))
+    sub = mod._pick_val_subset(rows, 10)
+    assert len(sub) == 10
+    assert sub == mod._pick_val_subset(list(reversed(rows)), 10)  # order-free
+    counts = {}
+    for r in sub:
+        counts[r.klass] = counts.get(r.klass, 0) + 1
+    assert counts == {"oil": 4, "lookalike": 3, "no_oil": 3}
+    assert all(r.positive_pixels > 0 for r in sub if r.klass == "oil")
+    assert len({r.sample_id for r in sub}) == 10
+    assert mod._pick_val_subset(rows, 0) == sorted(rows, key=lambda r: r.sample_id)

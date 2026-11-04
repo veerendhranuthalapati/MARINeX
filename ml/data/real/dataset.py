@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import csv
 import json
+import os
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -235,8 +236,14 @@ class RealS1Dataset(Dataset):
                 "img": img_path, "mask": mask_path, "cached": False,
                 "pos_origins": [],
             })
-        self._collect_cache = len(self.items) <= self.cache_max
-        if self.positive_fraction > 0.0:
+        # Always use bounded LRU caching (large TRAIN splits must not reload
+        # every 2048² npz on each crop — that amplifies zip/native reader stress).
+        self._collect_cache = True
+        skip_pre = os.environ.get("MARINEX_SKIP_POSITIVE_PRECOMPUTE", "").lower() in (
+            "1", "true", "yes")
+        # Full upfront mask scans over 1k+ scenes reliably hang/native-crash on
+        # this host; positive windows are computed lazily per item on first use.
+        if self.positive_fraction > 0.0 and not skip_pre and len(self.items) <= 256:
             self._precompute_positive_origins()
 
     def __len__(self) -> int:
@@ -260,6 +267,7 @@ class RealS1Dataset(Dataset):
                         with tifffile.TiffFile(str(item["mask"]), mode="r") as tf:
                             mask = np.asarray(tf.asarray(), dtype=np.uint8)
                     item["pos_origins"] = self._positive_origins(mask)
+                    item["pos_scanned"] = True
                     if _trace:
                         print("[precompute] idx=%d/%d sample=%s cache=%s "
                               "dt=%.3fs"
@@ -297,17 +305,35 @@ class RealS1Dataset(Dataset):
             mask = np.asarray(tf.asarray(), dtype=np.uint8)
         return img, mask
 
+    def _ensure_positive_origins(self, item: Dict[str, Any], mask: np.ndarray) -> None:
+        """Lazy positive-window scan, at most once per item.
+
+        Uses the mask already decoded by ``_get_pair`` (no extra npz/TIFF read)
+        and marks the item scanned even when it has no positives -- no_oil /
+        lookalike masks are all zeros by design, and re-scanning them on every
+        crop would re-decode the full 2048x2048 mask each time.
+        """
+        if self.positive_fraction <= 0.0 or item.get("pos_scanned"):
+            return
+        item["pos_origins"] = self._positive_origins(mask)
+        item["pos_scanned"] = True
+
     def _get_pair(self, item: Dict[str, Any]) -> Tuple[np.ndarray, np.ndarray]:
-        pair = self._cache.get(item["sample_id"])
+        sid = item["sample_id"]
+        pair = self._cache.pop(sid, None)
         if pair is None:
             pair = self._load(item)
-            if self._collect_cache and len(self._cache) < self.cache_max:
-                self._cache[item["sample_id"]] = pair
+            if not self._collect_cache:
+                return pair
+            while len(self._cache) >= max(1, self.cache_max):
+                del self._cache[next(iter(self._cache))]  # evict least recent
+        self._cache[sid] = pair  # (re)insert as most recently used
         return pair
 
     def __getitem__(self, index: int) -> Tuple[torch.Tensor, torch.Tensor, Dict[str, Any]]:
         item = self.items[index % len(self.items)]
         img, mask = self._get_pair(item)
+        self._ensure_positive_origins(item, mask)
         h, w = img.shape[:2]
         y, x = 0, 0
         if h > self.tile or w > self.tile:

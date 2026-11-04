@@ -102,8 +102,11 @@ def seed_all(seed: int) -> None:
         pass
 
 
-def device_info() -> dict:
-    cuda = torch.cuda.is_available()
+def device_info(force: str = "auto") -> dict:
+    force = (force or "auto").lower()
+    cuda = torch.cuda.is_available() and force != "cpu"
+    if force == "cuda" and not torch.cuda.is_available():
+        raise SystemExit("--device cuda requested but torch.cuda.is_available() is False")
     info = {
         "device": "cuda" if cuda else "cpu",
         "cuda_available": bool(cuda),
@@ -735,6 +738,41 @@ def _pick_tiny_scenes(rows, n: int):
     return oil[:n]
 
 
+def _pick_val_subset(rows, n: int):
+    """Deterministic class-stratified VAL cap (no decode; manifest stats only).
+
+    Allocates n proportionally to the VAL class mix (largest-remainder), then
+    takes evenly spaced rows from each class's sample_id-sorted list so the
+    subset spans many parent scenes. Oil rows with recorded positive pixels are
+    preferred so the capped VAL always contains foreground (a sorted-prefix cap
+    selected 48 all-negative scenes -> val_dice identically 0).
+    """
+    rows = sorted(rows, key=lambda x: x.sample_id)
+    if n <= 0 or n >= len(rows):
+        return rows
+    by_cls: dict = {}
+    for r in rows:
+        by_cls.setdefault(r.klass, []).append(r)
+    if "oil" in by_cls:
+        oil = by_cls["oil"]
+        pos = [r for r in oil if (r.positive_pixels or 0) > 0]
+        by_cls["oil"] = pos + [r for r in oil if r not in pos] if pos else oil
+    total = len(rows)
+    quota = {k: n * len(v) / total for k, v in by_cls.items()}
+    alloc = {k: int(q) for k, q in quota.items()}
+    for k in sorted(quota, key=lambda k: (-(quota[k] - alloc[k]), k))[: n - sum(alloc.values())]:
+        alloc[k] += 1
+    out = []
+    for k in sorted(by_cls):
+        src, m = by_cls[k], min(alloc[k], len(by_cls[k]))
+        if k == "oil":
+            pos = [r for r in src if (r.positive_pixels or 0) > 0] or src
+            src = pos if len(pos) >= m else src
+        step = len(src) / float(m) if m else 0
+        out.extend(src[int(i * step)] for i in range(m))
+    return sorted(out, key=lambda x: x.sample_id)
+
+
 def _compute_pos_weight(rows) -> float:
     """Classic BCE pos_weight = negative/positive pixels, TRAIN masks only.
 
@@ -1103,7 +1141,15 @@ class Experiment:
 def train_experiment(args, rows, split_map, split_data) -> Path:
     import faulthandler
     try:
-        faulthandler.dump_traceback_later(15, repeat=True)
+        # Crash-time tracebacks stay on. The periodic all-thread dump is OPT-IN:
+        # on 2026-11-04 (full_20261104_seed42 attempt 1) the 0xc0000005 AV in
+        # python312.dll fired *inside* a dump_traceback_later dump while the main
+        # thread was moving from npz read_array into backward (watchdog thread
+        # walking a mutating frame stack). Slow 2048^2 npz loads trip the 15 s
+        # timer constantly during full TRAIN epochs.
+        faulthandler.enable()
+        if os.environ.get("MARINEX_FAULTHANDLER_WATCHDOG", "").lower() in ("1", "true", "yes"):
+            faulthandler.dump_traceback_later(15, repeat=True)
     except Exception:
         pass
 
@@ -1116,7 +1162,7 @@ def train_experiment(args, rows, split_map, split_data) -> Path:
         return t_now
 
     seed_all(args.seed)
-    dev = device_info()
+    dev = device_info(getattr(args, "device", "auto"))
 
     train_rows = [r for r in rows if split_map.get(r.sample_id) == "TRAIN"]
     val_rows = [r for r in rows if split_map.get(r.sample_id) == "VAL"]
@@ -1129,6 +1175,8 @@ def train_experiment(args, rows, split_map, split_data) -> Path:
                                      args.tiny_val_scenes)
     if args.train_images > 0:
         train_rows = _pick_oil_positives(train_rows, args.train_images)
+    if getattr(args, "val_max_scenes", 0) > 0 and not args.tiny:
+        val_rows = _pick_val_subset(val_rows, int(args.val_max_scenes))
 
     exp = Experiment(args.experiment, dev["device"])
     state = exp.state()
@@ -1153,6 +1201,9 @@ def train_experiment(args, rows, split_map, split_data) -> Path:
             "crops_per_image": args.crops, "augment_train": True,
             "positive_fraction": args.positive_fraction, "pos_weight": pos_weight,
             "train_images": len(train_rows),
+            "val_scenes": len(val_rows),
+            "val_sample_ids": [r.sample_id for r in val_rows]
+            if getattr(args, "val_max_scenes", 0) > 0 and not args.tiny else "FULL_VAL",
             "sample_ids": [r.sample_id for r in train_rows],
             "scheduler": "constant" if args.constant_lr else "cosine", "device": dev,
         }
@@ -1294,6 +1345,9 @@ def train_experiment(args, rows, split_map, split_data) -> Path:
             interval_s=max(0.5, float(args.telemetry_interval_s)),
             watchdog_timeout_s=float(args.watchdog_timeout_s),
             watchdog_repeat_s=float(args.watchdog_repeat_s))
+        # Share the trainer's state object; otherwise samples always read the
+        # monitor's private default (stage=idle, global_step=0).
+        monitor.state = telemetry
         monitor.start()
         exp.log("telemetry monitor started -> %s"
                 % (monitor.jsonl_path))
@@ -2003,6 +2057,8 @@ def _run_one_batch_diagnostic(exp, ds, loader, model, loss_fn, opt, scaler,
 
 def main() -> int:
     ap = argparse.ArgumentParser(description="resumable REAL_S1_V1 U-Net training")
+    ap.add_argument("--device", choices=["auto", "cpu", "cuda"], default="auto",
+                    help="force compute device (cpu avoids dGPU for stability)")
     ap.add_argument("--experiment", required=True, help="id (dir experiments/real_s1/<id>/)")
     ap.add_argument("--tiny", action="store_true",
                     help="tiny overfit gate: 16 scenes / 25 epochs / 256 crops")
@@ -2052,6 +2108,8 @@ def main() -> int:
                     help="no LR schedule (constant lr); default cosine")
     ap.add_argument("--train-images", type=int, default=0,
                     help="0=all TRAIN; >0 first-N oil-positive TRAIN images (control)")
+    ap.add_argument("--val-max-scenes", type=int, default=0,
+                    help="cap VAL scenes per epoch (0=full; ignored with --tiny)")
     ap.add_argument("--tiny-scenes", type=int, default=16)
     ap.add_argument("--tiny-val-scenes", type=int, default=8,
                     help="tiny gate uses a VAL subset of this many scenes "
