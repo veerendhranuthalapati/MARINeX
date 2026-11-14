@@ -1,0 +1,18 @@
+# Single source of truth for GPU thermal safety on this host (RTX 3060 Laptop).
+# Loaded by ml/utils/gpu_safety.py and inherited by every GPU-using script.
+# Command-line flags may only make these limits STRICTER; looser values are refused.
+#
+# Project default: pause 86 / resume 80 / emergency 90 (restored post Phase 0.10 audit).
+pause_c: 86
+resume_c: 80
+emergency_stop_c: 90
+max_pause_s: 900        # 15 min: terminate and preserve checkpoint if still paused
+launch_stable_s: 600    # launch training only after <= resume_c for 10 continuous minutes
+resume_stable_s: 0      # resume as soon as temp <= resume_c (no extra soak after 80°C)
+poll_interval_ms: 1000
+stale_reading_s: 15     # no temperature reading -> unsafe (pause / block)
+supervisor_cooldown_c: 70
+supervisor_min_cooldown_s: 600
+supervisor_max_emergency_stops: 12
+supervisor_latch_cooldown_s: 300   # after emergency latch: wait then auto-clear and resume child
+# Emergency latch: artifacts/ml_v2/thermal_emergency_latch.json (supervisor auto-recovery)

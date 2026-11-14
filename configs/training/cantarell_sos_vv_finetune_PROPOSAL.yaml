@@ -1,0 +1,44 @@
+# PROPOSAL ONLY — Phase 0.15 (not executed; do not train on local RTX 3060 without thermal sign-off)
+experiment_id: CANTARELL_SOS_VV_FINETUNE_V0
+status: SUPERSEDED_BY_ML_V3_PHASE016
+output_dir: experiments/ml_v3/cantarell_sos_finetune_v0
+
+init_checkpoint:
+  path: experiments/ml_v2/sos_vv_baseline_seed42/checkpoints/checkpoint_best.pt
+  sha256: b7e0c4c86f512795bb9c7095b6aa5eceecf6dbafbce608a06e9f4c3e755ee468
+  freeze_original: true
+
+output_dir: experiments/ml_v2/cantarell_sos_finetune_v0
+
+data:
+  root_env: MARINEX_DATA_ROOT
+  external_path: external_validation/cantarell_2020
+  splits:
+    train: 108
+    val: 43
+    test: 22
+  scene_grouped: true
+  preprocessing: pending_domain_audit_signoff  # ch0 uint8 /255 + 256 tiling train-time
+
+model:
+  architecture: unet
+  in_channels: 1
+  base_features: 32
+
+training:
+  device: cloud_gpu_recommended
+  batch_size: 2
+  lr: 1.0e-4
+  encoder_lr_factor: 0.1
+  max_epochs: 20
+  early_stopping_patience: 5
+  monitor: val_micro_iou
+  amp: false
+  augmentation: horizontal_flip_only
+
+evaluation:
+  test_threshold: 0.50
+  threshold_tuning_split: val_only
+  compare_to:
+    - phase_0_14_zero_shot
+    - tinyunet_published_test_iou

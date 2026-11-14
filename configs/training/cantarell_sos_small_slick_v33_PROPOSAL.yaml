@@ -1,0 +1,59 @@
+# PROPOSED_NOT_EXECUTED
+{
+  "status": "PROPOSED_NOT_EXECUTED",
+  "experiment_id": "CANTARELL_SOS_SMALL_SLICK_V33",
+  "output_dir": "experiments/ml_v3/cantarell_sos_small_slick_v33",
+  "init_checkpoint": "experiments/ml_v3/cantarell_sos_finetune_v0/checkpoints/checkpoint_best.pt",
+  "init_sha256": "6bffa4388de2404cd48c70a0acbd0d6166e008ddd86eb69b2d6f16705ef73b6f",
+  "rationale": "V3.1 showed multiplicative fg_boost + small boosts collapse precision. V3.2 restored negative/FG balance but LR 5e-6 + short optimum at epoch 0 could not improve recall without Dice regression. V3.3 changes ONE axis: mild stratified oversampling with longer patience and intermediate LR \u2014 no loss change.",
+  "sampler": {
+    "profile": "v33_mild_stratified",
+    "mix_natural": 0.92,
+    "mix_small": 0.05,
+    "mix_thin": 0.02,
+    "mix_hard_negative": 0.01,
+    "no_fg_boost": true,
+    "max_tile_weight_mult": 2.5,
+    "max_image_weight_fraction": 0.035,
+    "max_component_draws_per_epoch": 12
+  },
+  "training": {
+    "lr": 3e-06,
+    "optimizer": "AdamW",
+    "weight_decay": 0.0001,
+    "loss": "masked_bce + 0.5 * masked_dice",
+    "batch_size": 2,
+    "augment": true,
+    "max_epochs": 20,
+    "early_stopping_patience": 12,
+    "min_epochs_before_stop": 8,
+    "amp": false
+  },
+  "checkpoint_selection": {
+    "primary": "val_micro_dice_at_0.50",
+    "constraints": {
+      "val_precision_gte_v3_minus_0.02": true,
+      "val_recall_gte_v3_plus_0.01": false
+    }
+  },
+  "validation": {
+    "n_images": 43,
+    "threshold_frozen": 0.5,
+    "secondary_tags": [
+      "small_slick",
+      "low_pixel_recall"
+    ]
+  },
+  "hardware": "cloud GPU or desktop; avoid unattended laptop if pauses > 25/epoch",
+  "variables_changed_vs_v3": [
+    "sampler_mix_only",
+    "lr_3e-6"
+  ],
+  "explicitly_not_changed": [
+    "architecture",
+    "preprocessing",
+    "loss",
+    "threshold",
+    "augment policy"
+  ]
+}

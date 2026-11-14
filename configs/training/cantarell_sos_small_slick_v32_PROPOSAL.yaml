@@ -1,0 +1,51 @@
+# Cantarell V3.2 — conservative small-slick sampler (PROPOSAL ONLY, Phase 0.19)
+status: COMPLETED_NO_GO
+experiment_id: CANTARELL_SOS_SMALL_SLICK_V32
+output_dir: experiments/ml_v3/cantarell_sos_small_slick_v32
+init_checkpoint: experiments/ml_v3/cantarell_sos_finetune_v0/checkpoints/checkpoint_best.pt
+init_sha256: 6bffa4388de2404cd48c70a0acbd0d6166e008ddd86eb69b2d6f16705ef73b6f
+
+# Only the sampler + optionally lower LR change from V3.1 post-mortem.
+change_from_v3:
+  sampler: v32_stratified_mixer
+  learning_rate: 5.0e-6  # half of V3/V3.1 finetune; investigate alone before other tweaks
+
+sampler:
+  profile: v32_stratified_mixer
+  mix_natural: 0.70
+  mix_small_focus: 0.15
+  mix_thin_focus: 0.10
+  mix_hard_negative: 0.05
+  fg_boost: null  # explicitly disabled — stratified mix only
+  max_tile_weight_mult: 3.0
+  max_image_weight_fraction: 0.045
+  hard_neg_top_frac: 0.25
+  seed: 42
+  train_thresholds_ref: phase019_failure_analysis/sampling_study.json
+
+training:
+  max_epochs: 20
+  early_stopping_patience: 8
+  batch_size: 2
+  loss: masked_bce_dice
+  augment: true
+  amp: false
+
+checkpoint_selection:
+  primary: val_micro_dice_at_0.50
+  secondary:
+    - val_precision
+    - val_recall
+    - val_macro_dice
+    - small_slick_recall_val_tags
+    - false_positive_pixels
+  do_not_select_by: recall_alone
+
+evaluation:
+  val_images: 43
+  locked_test_images: 22
+  run_test_after_freeze_only: true
+
+hardware:
+  recommend: cloud_gpu_or_cooled_desktop
+  avoid: prolonged laptop unattended if thermal pauses > 30 per run

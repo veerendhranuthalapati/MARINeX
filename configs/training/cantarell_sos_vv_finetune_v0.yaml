@@ -1,0 +1,54 @@
+# ML V3 Phase 0.16 — Cantarell SOS VV fine-tune (separate experiment dir)
+experiment_id: CANTARELL_SOS_VV_FINETUNE_V0
+phase: "0.16"
+
+init_checkpoint:
+  path: experiments/ml_v2/sos_vv_baseline_seed42/checkpoints/checkpoint_best.pt
+  sha256: b7e0c4c86f512795bb9c7095b6aa5eceecf6dbafbce608a06e9f4c3e755ee468
+  freeze_original_on_disk: true
+
+output_dir: experiments/ml_v3/cantarell_sos_finetune_v0
+
+data:
+  root_env: MARINEX_DATA_ROOT
+  external_path: external_validation/cantarell_2020
+  representation: IMAGES/IMG-RGB channel0 divide_by_255
+  mask_policy: positive_if_gt0_v1
+  splits:
+    train: 108
+    val: 43
+    test: 22
+
+tiling:
+  tile_size: 256
+  overlap: 64
+  train: extract tiles from train scenes only
+  val_test: full scene stitch mean_blend
+
+model:
+  architecture: unet
+  in_channels: 1
+  base_features: 32
+
+training:
+  seed: 42
+  lr: 1.0e-5
+  optimizer: adamw
+  weight_decay: 1.0e-4
+  batch_size: 2
+  workers: 0
+  amp: false
+  max_epochs: 20
+  early_stopping_patience: 5
+  checkpoint_primary: val_micro_dice_at_0.50
+  augment: [hflip, vflip, rot90]
+  fg_tile_boost: 3.0
+
+evaluation:
+  primary_threshold: 0.50
+  test_threshold_frozen: 0.50
+  test_run: once_after_freeze
+
+hardware:
+  thermal_policy: configs/gpu_safety.yaml
+  local_rtx3060: require_launch_stable_600s
