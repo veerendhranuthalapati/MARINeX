@@ -1,0 +1,12 @@
+# Phase 0.17 Experiment C — Focal Tversky (single loss change only)
+status: PROPOSED_NOT_EXECUTED
+experiment_id: CANTARELL_V3_FOCAL_TVERSKY_V1
+init_checkpoint: experiments/ml_v3/cantarell_sos_finetune_v0/checkpoints/checkpoint_best.pt
+output_dir: experiments/ml_v3/cantarell_focal_tversky_v1
+loss:
+  name: focal_tversky
+  alpha: 0.3
+  beta: 0.7
+  gamma: 0.75
+risk: unstable on class imbalance; needs masked valid pixels
+benefit: focus hard/thin regions

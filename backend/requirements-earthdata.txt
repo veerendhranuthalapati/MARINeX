@@ -1,0 +1,7 @@
+# Optional NASA Earthdata / ASF integrations (install into backend venv).
+# pip install -r requirements-earthdata.txt
+asf-search>=14.0.0
+hyp3-sdk>=7.0.0
+harmony-py>=1.8.0
+netCDF4>=1.6.0
+xarray>=2024.1.0

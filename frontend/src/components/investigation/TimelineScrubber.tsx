@@ -28,7 +28,7 @@ export const TimelineScrubber: React.FC<TimelineScrubberProps> = ({
   }, [isTimelinePlaying, timelineHours, maxHours, setTimelineHours]);
 
   return (
-    <div className="w-full bg-[#080e1a]/95 border border-slate-800 rounded-xl p-3 shadow-xl backdrop-blur-md select-none">
+    <div className="w-full bg-[#080e1a]/95 border border-mx-border rounded-xl p-3 shadow-xl backdrop-blur-md select-none">
       <div className="flex items-center justify-between mb-2">
         <div className="flex items-center gap-2">
           <Clock className="w-4 h-4 text-cyan-400" />
@@ -47,7 +47,7 @@ export const TimelineScrubber: React.FC<TimelineScrubberProps> = ({
                 ? 'T0 (SAR Acquisition)'
                 : `T - ${timelineHours.toFixed(1)} hrs`}
             </span>
-            <span className="text-[10px] text-slate-400 font-mono block">
+            <span className="text-[10px] text-mx-secondary font-mono block">
               {timelineHours === 0
                 ? 'Current Observed Slick'
                 : `Reconstructed Source at -${timelineHours}h`}
@@ -67,7 +67,7 @@ export const TimelineScrubber: React.FC<TimelineScrubberProps> = ({
 
         <button
           onClick={() => setTimelineHours(0)}
-          className="p-1.5 rounded-lg bg-slate-900 border border-slate-800 text-slate-400 hover:text-white transition-colors shrink-0"
+          className="p-1.5 rounded-lg bg-mx-bg border border-mx-border text-mx-secondary hover:text-white transition-colors shrink-0"
           title="Jump to Observation Time (T0)"
         >
           <RotateCcw className="w-3.5 h-3.5" />
@@ -87,14 +87,14 @@ export const TimelineScrubber: React.FC<TimelineScrubberProps> = ({
 
         <button
           onClick={() => setTimelineHours(maxHours)}
-          className="p-1.5 rounded-lg bg-slate-900 border border-slate-800 text-slate-400 hover:text-white transition-colors shrink-0"
+          className="p-1.5 rounded-lg bg-mx-bg border border-mx-border text-mx-secondary hover:text-white transition-colors shrink-0"
           title="Jump to Max Hindcast Window (T - 6h)"
         >
           <FastForward className="w-3.5 h-3.5" />
         </button>
       </div>
 
-      <div className="flex justify-between text-[10px] font-mono text-slate-500 pt-1 px-14">
+      <div className="flex justify-between text-[10px] font-mono text-mx-muted pt-1 px-14">
         <span>T0 (0h)</span>
         <span>-1.5h</span>
         <span>-3.0h (Mean Origin)</span>

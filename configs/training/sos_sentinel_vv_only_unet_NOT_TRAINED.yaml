@@ -1,0 +1,32 @@
+# Model B — Sentinel-1 SOS VV-only experimental U-Net. NOT_TRAINED — Phase 0.6.
+experiment_id: SOS_SENTINEL_VV_ONLY_PILOT
+status: CONFIG_ONLY_NO_TRAINING
+model:
+  name: unet
+  in_channels: 1
+  num_classes: 1
+data:
+  dataset_id: SOS_REFINED_SENTINEL_V1
+  root_env: DEEP_SAR_SOS_ROOT
+  images: raw/deep_sar_sos/extracted/images/images
+  masks: raw/deep_sar_sos/extracted/masks/masks
+  sensor_filter: sentinel
+  splits:
+    official:
+      train: train
+      val: val
+    scene_grouped: PENDING — do not use for selection until audit Phase 0.6.5
+  adapter:
+    description: |
+      SOS PNG uint8 256x256 (often 3-channel grayscale duplicated in RGB).
+      Use channel 0 OR luminance — NOT REAL_S1 dB percentile stats.
+    input_units: uint8_display
+    mask_binarization: |
+      Primary: (mask >= 200) -> 1; background 0.
+      Exclude samples with >1% pixels in ambiguous range (1..199) unless ablation.
+  preprocessing:
+    strategy: sos_uint8_independent
+    train_stats_source: SOS train split only
+checkpoint_dir: experiments/runs/sos_sentinel_vv_only_v1
+manifest_output: staging/real_s1_v2/registry/sos_sentinel_manifest_draft.csv
+gpu_safety: configs/gpu_safety.yaml

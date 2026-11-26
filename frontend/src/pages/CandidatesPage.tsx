@@ -57,28 +57,28 @@ export const CandidatesPage: React.FC = () => {
   return (
     <div className="space-y-12">
       {/* Editorial Header */}
-      <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-6 pb-8 border-b border-monochrome-800/80">
+      <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-6 pb-8 border-b border-mx-border/80">
         <div className="space-y-3">
           <div className="flex items-center gap-3">
-            <span className="text-[10px] font-mono tracking-widest uppercase text-monochrome-400 px-2 py-0.5 border border-monochrome-800 rounded">
+            <span className="text-[10px] font-mono tracking-widest uppercase text-mx-secondary px-2 py-0.5 border border-mx-border rounded">
               VESSEL ATTRIBUTION RANKING MATRIX
             </span>
             <CategoryBadge category="CANDIDATE" size="xs" />
           </div>
 
-          <h1 className="text-4xl sm:text-6xl font-display font-extrabold tracking-tighter text-monochrome-50">
+          <h1 className="text-4xl sm:text-6xl font-display font-extrabold tracking-tighter text-mx-text">
             Attribution Candidate Ranking
           </h1>
 
-          <p className="text-sm sm:text-base font-heading text-monochrome-400 font-light max-w-3xl">
+          <p className="text-sm sm:text-base font-heading text-mx-secondary font-light max-w-3xl">
             Correlating spatio-temporal proximity, trajectory intersection geometry, course/speed anomalies, and AIS continuity gaps to prioritize potential discharging vessels.
           </p>
         </div>
 
         <div className="flex items-center gap-3 shrink-0">
           <button
-            onClick={() => navigate('/investigation')}
-            className="inline-flex items-center gap-2 px-5 py-2.5 rounded bg-monochrome-100 text-[#05070a] hover:bg-cyan-400 text-xs font-heading font-bold uppercase tracking-wider transition-all cursor-pointer"
+            onClick={() => navigate('/investigations')}
+            className="inline-flex items-center gap-2 px-5 py-2.5 rounded mx-btn-primary hover:bg-mx-accent text-xs font-heading font-bold uppercase tracking-wider transition-all cursor-pointer"
           >
             <span>Open Investigation Room</span>
             <ArrowUpRight className="w-3.5 h-3.5" />
@@ -87,7 +87,7 @@ export const CandidatesPage: React.FC = () => {
       </div>
 
       {/* Filter and Search Bar */}
-      <div className="flex flex-col sm:flex-row items-center justify-between gap-4 p-4 rounded-xl border border-monochrome-800/80 bg-monochrome-950/50">
+      <div className="flex flex-col sm:flex-row items-center justify-between gap-4 p-4 rounded-xl border border-mx-border/80 bg-mx-bg/60">
         <div className="flex items-center gap-2 w-full sm:w-auto">
           {['ALL', 'PRIMARY_SUSPECT', 'SECONDARY_SUSPECT'].map((tab) => (
             <button
@@ -95,8 +95,8 @@ export const CandidatesPage: React.FC = () => {
               onClick={() => setFilterClass(tab)}
               className={`px-3 py-1.5 rounded text-xs font-mono transition-all ${
                 filterClass === tab
-                  ? 'bg-monochrome-100 text-[#05070a] font-bold'
-                  : 'bg-monochrome-900/60 text-monochrome-400 hover:text-monochrome-200 border border-monochrome-800'
+                  ? 'mx-btn-primary font-bold'
+                  : 'bg-mx-panel/60 text-mx-secondary hover:text-mx-text border border-mx-border'
               }`}
             >
               {tab.replace('_', ' ')}
@@ -105,13 +105,13 @@ export const CandidatesPage: React.FC = () => {
         </div>
 
         <div className="relative w-full sm:w-72">
-          <Search className="w-4 h-4 text-monochrome-500 absolute left-3 top-1/2 -translate-y-1/2" />
+          <Search className="w-4 h-4 text-mx-muted absolute left-3 top-1/2 -translate-y-1/2" />
           <input
             type="text"
             placeholder="Search by vessel name or MMSI..."
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
-            className="w-full pl-9 pr-3 py-2 rounded bg-monochrome-900 border border-monochrome-800 text-xs font-mono text-monochrome-200 placeholder-monochrome-600 focus:outline-none focus:border-cyan-400"
+            className="w-full pl-9 pr-3 py-2 rounded bg-mx-panel border border-mx-border text-xs font-mono text-mx-text placeholder-mx-muted focus:outline-none focus:border-cyan-400"
           />
         </div>
       </div>

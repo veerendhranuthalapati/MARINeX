@@ -1,0 +1,14 @@
+# Phase 0.17 Experiment B — Tversky (recall-oriented beta)
+status: PROPOSED_NOT_EXECUTED
+experiment_id: CANTARELL_V3_TVERSKY_V1
+init_checkpoint: experiments/ml_v3/cantarell_sos_finetune_v0/checkpoints/checkpoint_best.pt
+output_dir: experiments/ml_v3/cantarell_recall_tversky_v1
+status: LAUNCHER_READY_CPU_SMOKE_OK
+loss:
+  name: tversky
+  alpha: 0.3
+  beta: 0.7
+  note: penalise FN > FP moderately — verify vs masked_bce_dice
+training: inherit configs/training/cantarell_sos_vv_finetune_v0.yaml
+risk: precision collapse if beta too high
+benefit: direct FN emphasis on sparse slicks

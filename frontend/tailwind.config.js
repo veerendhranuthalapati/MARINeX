@@ -1,53 +1,37 @@
 /** @type {import('tailwindcss').Config} */
 export default {
-  content: [
-    "./index.html",
-    "./src/**/*.{js,ts,jsx,tsx}",
-  ],
+  content: ['./index.html', './src/**/*.{js,ts,jsx,tsx}'],
   darkMode: 'class',
   theme: {
     extend: {
       fontFamily: {
         display: ['Syne', 'sans-serif'],
         heading: ['Space Grotesk', 'sans-serif'],
-        sans: ['Plus Jakarta Sans', 'system-ui', 'sans-serif'],
+        sans: ['Inter', 'Plus Jakarta Sans', 'system-ui', 'sans-serif'],
         mono: ['JetBrains Mono', 'monospace'],
       },
-      letterSpacing: {
-        tighter: '-0.06em',
-        tight: '-0.04em',
-        editorial: '-0.02em',
-        widest: '0.2em',
-      },
       colors: {
-        dark: {
-          950: '#05070a',
-          900: '#090d14',
-          850: '#0d131d',
-          800: '#131b28',
-          700: '#1d283a',
-          600: '#2b3a52',
+        mx: {
+          bg: '#1E1E1C',
+          surface: '#252522',
+          panel: '#2A2A27',
+          elevated: '#30302C',
+          selected: '#2C3138',
+          primary: '#2F6BFF',
+          primaryHover: '#2557CC',
+          accent: '#2F6BFF',
+          sand: '#D8CBB3',
+          text: '#F4F1EA',
+          secondary: '#D8CBB3',
+          muted: '#9A958C',
+          border: 'rgba(216, 203, 179, 0.14)',
+          borderActive: 'rgba(47, 107, 255, 0.55)',
+          success: '#3D9A6B',
+          warning: '#C9A227',
+          danger: '#C75C5C',
         },
-        monochrome: {
-          50: '#f8fafc',
-          100: '#f1f5f9',
-          200: '#e2e8f0',
-          300: '#cbd5e1',
-          400: '#94a3b8',
-          500: '#64748b',
-          600: '#475569',
-          700: '#334155',
-          800: '#1e293b',
-          900: '#0f172a',
-        },
-        accent: {
-          cyan: '#38bdf8',
-          subtle: 'rgba(56, 189, 248, 0.12)',
-          amber: '#fbbf24',
-          crimson: '#f43f5e',
-        }
-      }
+      },
     },
   },
   plugins: [],
-}
+};

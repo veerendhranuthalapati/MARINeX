@@ -4,13 +4,10 @@
 
 @layer base {
   body {
-    @apply bg-[#05070a] text-monochrome-200 antialiased;
-    font-family: 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif;
-    letter-spacing: -0.01em;
+    @apply bg-mx-bg text-mx-text antialiased;
+    font-family: 'Inter', 'Plus Jakarta Sans', system-ui, sans-serif;
   }
-  h1, h2, h3, .font-display {
-    font-family: 'Syne', sans-serif;
-  }
+  h1, h2, h3, .font-display,
   h4, h5, h6, .font-heading {
     font-family: 'Space Grotesk', sans-serif;
   }
@@ -19,58 +16,32 @@
   }
 }
 
-/* Custom Leaflet Dark Override */
-.leaflet-container {
-  background: #0a121e !important;
-  font-family: inherit;
-  width: 100%;
-  height: 100%;
-}
-
-.leaflet-popup-content-wrapper {
-  background: #0e1a2c !important;
-  color: #e2e8f0 !important;
-  border: 1px solid #334155;
-  border-radius: 8px !important;
-  box-shadow: 0 10px 25px -5px rgba(0, 0, 0, 0.7) !important;
-}
-
-.leaflet-popup-tip {
-  background: #0e1a2c !important;
-}
-
-/* Pulse animation for spill marker */
-@keyframes pulse-ring {
-  0% {
-    transform: scale(0.95);
-    opacity: 0.8;
+@layer components {
+  .mx-panel {
+    @apply bg-mx-panel border border-mx-border rounded-lg;
   }
-  50% {
-    transform: scale(1.3);
-    opacity: 0.3;
+  .mx-card {
+    @apply mx-panel p-5;
   }
-  100% {
-    transform: scale(0.95);
-    opacity: 0.8;
+  .mx-input {
+    @apply w-full px-3 py-2 rounded-md bg-mx-surface border border-mx-border text-sm text-mx-text placeholder:text-mx-muted focus:outline-none focus:border-mx-primary;
+  }
+  .mx-btn-primary {
+    @apply inline-flex items-center justify-center gap-2 px-4 py-2 rounded-md bg-mx-primary hover:bg-mx-primaryHover text-mx-text text-xs font-medium disabled:opacity-50 transition-colors;
+  }
+  .mx-btn-ghost {
+    @apply inline-flex items-center gap-2 px-3 py-2 rounded-md border border-mx-border text-mx-secondary hover:text-mx-text hover:bg-mx-panel text-xs transition-colors;
   }
 }
 
-.pulsing-marker {
-  animation: pulse-ring 2s cubic-bezier(0.455, 0.03, 0.515, 0.955) infinite;
-}
-
-/* Scrollbar */
 ::-webkit-scrollbar {
   width: 6px;
   height: 6px;
 }
 ::-webkit-scrollbar-track {
-  background: #0a121e;
+  background: #1e1e1c;
 }
 ::-webkit-scrollbar-thumb {
-  background: #1e293b;
+  background: #3a3a36;
   border-radius: 3px;
-}
-::-webkit-scrollbar-thumb:hover {
-  background: #334155;
 }

@@ -46,6 +46,7 @@ import traceback
 from collections import Counter
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import Tuple
 
 import numpy as np
 import torch
@@ -56,11 +57,14 @@ from torch.amp import autocast, GradScaler
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from ml.data.real import scene, storage
+from ml.data.real import hard_negatives, scene, storage
 from ml.data.real.dataset import (RealS1Dataset, available_rows, load_npz_member,
                                   tile_coords, normalize_raster)
+from ml.evaluation import real_s1_val
 from ml.evaluation.metrics import compute_pixel_metrics
 from ml.models.registry import build_model
+from ml.utils.gpu_safety import (THERMAL_EXIT_CODE, GpuSafetyWatcher, ThermalEmergency,
+                                 load_policy)
 
 MANIFEST_CSV = Path("data/manifests/REAL_S1_V1.csv")
 SPLIT_JSON = Path("data/splits/real_s1_v1_split.json")
@@ -70,26 +74,81 @@ CHECKPOINT_FORMAT = "marinex_real_s1_experiment_v1"
 HISTORY_COLS = ["epoch", "train_loss", "train_iou", "train_dice", "val_loss",
                 "val_iou", "val_dice", "val_precision", "val_recall", "val_fpr",
                 "val_fnr", "val_pr_auc", "val_roc_auc", "lr", "positive_fraction",
-                "epoch_seconds", "gpu_temp_c", "gpu_power_w"]
+                "epoch_seconds", "gpu_temp_c", "gpu_power_w",
+                # loss decomposition (A1 bookkeeping; logged for every dice_mode)
+                "train_bce", "train_dice_positive", "train_dice_empty",
+                # crop distribution actually drawn this epoch
+                "empty_crop_fraction", "crops_hard_negative", "crops_lookalike",
+                # full-VAL protocol (selection=full_val)
+                "val_scenes", "val_ap_grid", "val_r_at_p70", "val_p70_threshold",
+                "val_max_precision", "val_report_threshold", "val_oil_precision",
+                "val_oil_recall", "val_no_oil_fpr", "val_lookalike_fpr", "val_object_f1",
+                "selection_key", "val_seconds", "thermal_pauses", "thermal_paused_s"]
 
 
 # --------------------------------------------------------------------------- #
 # Loss / seeding / env
 # --------------------------------------------------------------------------- #
+DICE_MODES = ("per_sample", "positive_only")
+
+
+def last_epoch_to_run(epochs_total: int, stop_after_epoch=None) -> int:
+    """Final epoch of the run: ``stop_after_epoch`` if set, never beyond the
+    schedule length. The cosine schedule itself always uses ``epochs_total``."""
+    if not stop_after_epoch:
+        return int(epochs_total)
+    s = int(stop_after_epoch)
+    if s < 1 or s > int(epochs_total):
+        raise ValueError("stop_after_epoch %d outside 1..%d" % (s, epochs_total))
+    return s
+
+
 class BCEWithDiceLoss(nn.Module):
-    def __init__(self, pos_weight: float = 0.0):
+    """BCE (all crops, optional pos_weight) + soft Dice.
+
+    With r_s = (2*I_s + eps) / (S_s + G_s + eps) per crop s of a batch of B:
+
+    * ``per_sample`` (baseline, unchanged):  dice = 1 - (1/B) * sum_s r_s
+      = (1/B) * sum_{s: G_s>0} (1 - r_s) + (1/B) * sum_{s: G_s=0} S_s/(S_s+eps).
+      The empty-crop term is ~1 per empty crop with a ~1e-13 gradient.
+    * ``positive_only`` (A1):  dice = (1/B) * sum_{s: G_s>0} (1 - r_s).
+      Empty crops contribute exactly 0; normalised by the ORIGINAL batch size
+      B, so the gradient w.r.t. every positive crop's logits is identical to
+      ``per_sample`` (each r_s depends only on crop s). BCE is unchanged.
+
+    ``self.last`` holds the detached components of the latest call
+    (bce, dice_positive, dice_empty as batch means) for logging in any mode.
+    """
+
+    DICE_EPS = 1e-6
+
+    def __init__(self, pos_weight: float = 0.0, dice_mode: str = "per_sample"):
         super().__init__()
+        if dice_mode not in DICE_MODES:
+            raise ValueError("dice_mode must be one of %s" % (DICE_MODES,))
+        self.dice_mode = dice_mode
         if pos_weight and pos_weight > 0.0:
             self.bce = nn.BCEWithLogitsLoss(pos_weight=torch.tensor([pos_weight]))
         else:
             self.bce = nn.BCEWithLogitsLoss()
+        self.last = None
 
     def forward(self, logits, targets):
         bce = self.bce(logits, targets)
         probs = torch.sigmoid(logits)
-        num = 2.0 * (probs * targets).sum(dim=(1, 2, 3)) + 1e-6
-        den = (probs + targets).sum(dim=(1, 2, 3)) + 1e-6
-        dice = 1.0 - (num / den).mean()
+        num = 2.0 * (probs * targets).sum(dim=(1, 2, 3)) + self.DICE_EPS
+        den = (probs + targets).sum(dim=(1, 2, 3)) + self.DICE_EPS
+        r = num / den
+        batch = r.shape[0]
+        positive = (targets.sum(dim=(1, 2, 3)) > 0).to(r.dtype)
+        dice_pos = ((1.0 - r) * positive).sum() / batch
+        if self.dice_mode == "per_sample":
+            dice = 1.0 - r.mean()  # exact baseline expression
+        else:
+            dice = dice_pos
+        with torch.no_grad():
+            self.last = torch.stack([bce.detach().float(), dice_pos.detach().float(),
+                                     ((1.0 - r.detach()) * (1.0 - positive)).sum().float() / batch])
         return bce + dice
 
 
@@ -566,47 +625,105 @@ def _load_pair(r):
         return None, None
 
 
-def make_thermal_guard(telemetry: "TelemetryState", log, pause_c: float,
-                       resume_c: float, max_wait_s: float = 600.0):
-    """Return a no-arg pacing hook that blocks while the GPU is hot, else None.
+def make_safety_watcher(args, telemetry: "TelemetryState", log, device: str,
+                        _reader=None, _sleep=None):
+    """GPU thermal safety from configs/gpu_safety.yaml (flags may only tighten).
 
-    Reads the temperature the telemetry monitor thread already samples. When
-    it is >= ``pause_c`` the caller sleeps until it is <= ``resume_c`` (or
-    ``max_wait_s`` elapses, logged). Pure execution pacing: it never changes
-    data order, math, or outputs. Disabled when pause_c<=0 or no telemetry.
+    Mandatory on CUDA -- it cannot be disabled from the command line. Pauses
+    at pause_c until resume_c; raises ThermalEmergency at emergency_stop_c or
+    after max_pause_s (main() exits with THERMAL_EXIT_CODE so the supervisor
+    cools the GPU down and resumes from the last checkpoint). Pure execution
+    pacing: data order, math and outputs are unchanged.
     """
-    if telemetry is None or not pause_c or pause_c <= 0:
+    if device != "cuda":
         return None
-    resume_c = min(float(resume_c), float(pause_c))
-    stats = {"pauses": 0, "paused_s": 0.0}
+    policy = load_policy(pause_c=args.thermal_pause_c, resume_c=args.thermal_resume_c,
+                         emergency_stop_c=args.thermal_emergency_c)
+    state = {"prev": None}
 
-    def guard() -> None:
-        t = telemetry.gpu_temp
-        if t is None or t < pause_c:
+    def on_pause(active: bool) -> None:
+        if telemetry is None:
             return
-        prev = telemetry.stage
-        telemetry.set_stage("thermal_pause")
-        t0 = time.time()
-        while True:
-            time.sleep(2.0)
-            telemetry.set_stage("thermal_pause", bump_progress=True)  # not a stall
-            t_now = telemetry.gpu_temp
-            waited = time.time() - t0
-            if t_now is not None and t_now <= resume_c:
-                break
-            if waited >= max_wait_s:
-                log("  [thermal] still %s C after %.0fs pause; continuing" % (t_now, waited))
-                break
-        dt = time.time() - t0
-        stats["pauses"] += 1
-        stats["paused_s"] += dt
-        if stats["pauses"] <= 5 or stats["pauses"] % 50 == 0:
-            log("  [thermal] pause #%d: %s C >= %.0f -> %s C after %.0fs (total %.0fs)"
-                % (stats["pauses"], t, pause_c, telemetry.gpu_temp, dt, stats["paused_s"]))
-        telemetry.set_stage(prev)
+        if active:
+            state["prev"] = telemetry.stage
+            telemetry.set_stage("thermal_pause")
+        else:
+            telemetry.set_stage(state["prev"] or "idle")
 
-    guard.stats = stats
-    return guard
+    def sleep_bump(s: float) -> None:
+        (_sleep or time.sleep)(s)
+        if telemetry is not None:
+            telemetry.set_stage("thermal_pause", bump_progress=True)  # not a stall
+
+    w = GpuSafetyWatcher(policy, log=log, on_pause_state=on_pause, _sleep=sleep_bump,
+                         _reader=_reader)
+    log("gpu safety: pause>=%.0fC resume<=%.0fC emergency_stop>=%.0fC max_pause=%.0fs "
+        "(configs/gpu_safety.yaml; execution pacing only)"
+        % (policy.pause_c, policy.resume_c, policy.emergency_stop_c, policy.max_pause_s))
+    return w
+
+
+def _val_loss_from_probs(probs: np.ndarray, targets: np.ndarray, tile: int,
+                         dice_mode: str) -> Tuple[float, int]:
+    """Diagnostic VAL loss per 256-tile from stitched probabilities (no second
+    GPU pass): unweighted BCE on probs clamped to [1e-7, 1-1e-7] + the tile's
+    Dice term under ``dice_mode``. Not used for selection; not comparable with
+    the logit-based val_loss of runs before full_val."""
+    eps = BCEWithDiceLoss.DICE_EPS
+    tot, n = 0.0, 0
+    for (y1, y2, x1, x2) in tile_coords(targets.shape[0], targets.shape[1], tile):
+        p = np.clip(probs[y1:y2, x1:x2].astype(np.float64), 1e-7, 1 - 1e-7)
+        g = (targets[y1:y2, x1:x2] > 0).astype(np.float64)
+        bce = float(-(g * np.log(p) + (1 - g) * np.log1p(-p)).mean())
+        G = g.sum()
+        r = (2.0 * (p * g).sum() + eps) / (p.sum() + G + eps)
+        dice = (1.0 - r) if (dice_mode == "per_sample" or G > 0) else 0.0
+        tot += bce + dice
+        n += 1
+    return tot, n
+
+
+def full_val_evaluate(model: nn.Module, val_rows, split_map, *, tile: int, device: str,
+                      eval_pacing: dict, telemetry=None, throttle=None, dice_mode="per_sample",
+                      partial_path: Path = None, log=print, expected_scenes: int = None):
+    """Evaluate EVERY VAL scene (streaming; counts only, no prob rasters).
+
+    Returns (table, val_loss, seconds). ``partial_path`` (jsonl) makes the
+    pass resumable after a hard stop: scenes already recorded are skipped
+    (weights are fixed, so records are deterministic). Any scene that fails
+    to load is a hard error -- selection must use the complete split.
+    """
+    rows = sorted(val_rows, key=lambda r: r.sample_id)
+    if expected_scenes is not None and len(rows) != expected_scenes:
+        raise SystemExit("full VAL needs %d scenes, got %d" % (expected_scenes, len(rows)))
+    done = real_s1_val.read_partial(partial_path) if partial_path else {}
+    if done:
+        log("  [val] resuming full-VAL pass: %d/%d scenes already recorded" % (len(done), len(rows)))
+    loss_tot, loss_n = 0.0, 0
+    t0 = time.time()
+    for k, r in enumerate(rows):
+        if r.sample_id in done and "val_loss_sum" in done[r.sample_id]:
+            loss_tot += done[r.sample_id]["val_loss_sum"]
+            loss_n += done[r.sample_id]["val_loss_n"]
+            continue
+        res = evaluate_split(model, [r], split_map, ["VAL"], tile=tile, device=device,
+                             chunk_size=eval_pacing["chunk_size"],
+                             sync_every=eval_pacing["sync_every"],
+                             cooldown_s=eval_pacing["cooldown_s"],
+                             telemetry=telemetry, throttle=throttle)
+        if not res:
+            raise SystemExit("VAL scene %s failed to load; full-VAL selection aborted" % r.sample_id)
+        rec = real_s1_val.scene_record(r.sample_id, r.klass, res[0]["probs"], res[0]["targets"])
+        ls, ln = _val_loss_from_probs(res[0]["probs"], res[0]["targets"], tile, dice_mode)
+        rec["val_loss_sum"], rec["val_loss_n"] = ls, ln
+        loss_tot, loss_n = loss_tot + ls, loss_n + ln
+        done[r.sample_id] = rec
+        if partial_path:
+            real_s1_val.append_partial(partial_path, rec)
+        if (k + 1) % 25 == 0:
+            log("  [val] %d/%d scenes  %.0fs" % (k + 1, len(rows), time.time() - t0))
+    recs = [done[r.sample_id] for r in rows]
+    return real_s1_val.table_from_records(recs), loss_tot / max(loss_n, 1), time.time() - t0
 
 
 @torch.no_grad()
@@ -1076,6 +1193,17 @@ class Experiment:
         self.cfg["split_sha256"] = self.path("split_hash.txt").read_text().strip()
         self.write_config()
         self.path("git_commit.txt").write_text(git_commit() + "\n", encoding="utf-8")
+        try:  # uncommitted code at launch is recorded verbatim (reproducibility)
+            diff = subprocess.run(["git", "diff", "HEAD"], capture_output=True, text=True,
+                                  timeout=30).stdout
+            if diff.strip():
+                self.path("git_diff_at_create.patch").write_text(diff, encoding="utf-8")
+            st = subprocess.run(["git", "status", "--porcelain"], capture_output=True,
+                                text=True, timeout=30).stdout
+            if st.strip():  # untracked files are NOT in the patch -> commit before launch
+                self.path("git_status_at_create.txt").write_text(st, encoding="utf-8")
+        except Exception:  # noqa: BLE001
+            pass
         self.log("created immutable experiment: %s" % self.dir)
 
     def write_config(self):
@@ -1089,9 +1217,14 @@ class Experiment:
         self.cfg = yaml.safe_load(self.path("config.yaml").read_text(encoding="utf-8"))
 
     # -- checkpointing (atomic: tmp + replace) ----------------------------------
+    # Set by train_experiment in selection=full_val mode; stored in every
+    # checkpoint so --resume restores the lexicographic best key exactly.
+    best_selection_key = None
+
     def _payload(self, epoch: int, model, opt, sched, scaler, history,
                  best_val_dice: float, best_epoch: int) -> dict:
         return {
+            "best_selection_key": self.best_selection_key,
             "format": CHECKPOINT_FORMAT,
             "experiment_id": self.exp_id,
             "epoch": epoch,
@@ -1245,8 +1378,45 @@ def train_experiment(args, rows, split_map, split_data) -> Path:
                                      args.tiny_val_scenes)
     if args.train_images > 0:
         train_rows = _pick_oil_positives(train_rows, args.train_images)
+    # Model-selection protocol. full_val (default for real runs): every VAL
+    # scene, every epoch. The 48-scene cap survives only behind the explicit
+    # legacy protocol (reproducing pre-2026-11-06 runs) or the tiny gate.
+    selection = "legacy_val_dice" if args.tiny else (args.selection or "full_val")
+    n_val_split = sum(1 for s in split_map.values() if s == "VAL")
+    if selection == "full_val" and getattr(args, "val_max_scenes", 0) > 0:
+        raise SystemExit("--val-max-scenes caps VAL; model selection must use all %d VAL scenes. "
+                         "Use --selection legacy_val_dice only to reproduce the old protocol."
+                         % n_val_split)
+    if selection == "full_val" and len(val_rows) != n_val_split:
+        raise SystemExit("full VAL: %d of %d VAL scenes available on disk; refusing a partial "
+                         "selection set" % (len(val_rows), n_val_split))
     if getattr(args, "val_max_scenes", 0) > 0 and not args.tiny:
         val_rows = _pick_val_subset(val_rows, int(args.val_max_scenes))
+
+    # A2 hard-negative windows (TRAIN look-alikes only; validated hard).
+    hn_origins, hn_cfg = {}, None
+    if args.hard_negative_fraction > 0.0:
+        if not args.hard_negative_index:
+            raise SystemExit("--hard-negative-fraction > 0 needs --hard-negative-index")
+        idx_path = Path(args.hard_negative_index)
+        index = hard_negatives.load_index(idx_path)
+        try:
+            hn_origins = hard_negatives.validate_index(
+                index, split_map, {r.sample_id: r.klass for r in rows}, sha256_file(SPLIT_JSON),
+                {r.sample_id: (int(r.height), int(r.width)) for r in rows if r.height and r.width},
+                tile=args.tile)
+        except ValueError as exc:
+            raise SystemExit("hard-negative index rejected: %s" % exc)
+        train_ids = {r.sample_id for r in train_rows}
+        hn_origins = {k: v for k, v in hn_origins.items() if k in train_ids}
+        n_la = sum(1 for r in train_rows if r.klass == "lookalike")
+        hn_cfg = {"index_path": str(idx_path), "index_sha256": hard_negatives.sha256_file(idx_path),
+                  "detector": index["detector"], "fraction": float(args.hard_negative_fraction),
+                  "classes": ["lookalike"], "train_lookalike_images": n_la,
+                  "images_with_dark_windows": len(hn_origins),
+                  "dark_windows_total": int(sum(len(v) for v in hn_origins.values()))}
+    elif args.hard_negative_index:
+        raise SystemExit("--hard-negative-index given but --hard-negative-fraction is 0")
 
     exp = Experiment(args.experiment, dev["device"])
     state = exp.state()
@@ -1266,16 +1436,36 @@ def train_experiment(args, rows, split_map, split_data) -> Path:
             "weight_decay": 1e-4,
             "model": {"name": "unet", "in_channels": 2, "base_features": args.base_features},
             "epochs": args.epochs, "seed": args.seed,
+            # LR schedule is sized to "epochs"; the run may end earlier (pilot runs).
+            "stop_after_epoch": (int(args.stop_after_epoch) or None),
             "batch_size": args.batch_size, "grad_accumulation": args.accum,
             "amp": bool(args.amp and dev["device"] == "cuda"),
             "crops_per_image": args.crops, "augment_train": True,
             "positive_fraction": args.positive_fraction, "pos_weight": pos_weight,
+            "brightness_db": args.brightness_db if args.brightness_db is not None else 0.0,
             "train_images": len(train_rows),
             "val_scenes": len(val_rows),
             "val_sample_ids": [r.sample_id for r in val_rows]
             if getattr(args, "val_max_scenes", 0) > 0 and not args.tiny else "FULL_VAL",
             "sample_ids": [r.sample_id for r in train_rows],
             "scheduler": "constant" if args.constant_lr else "cosine", "device": dev,
+            "dice_mode": args.dice_mode or "per_sample",
+            "selection": selection,
+            "val_protocol": real_s1_val.PROTOCOL_VERSION if selection == "full_val" else "legacy",
+            "selection_rule": ("lexicographic (global P>=0.70 reachable, recall at P>=0.70, "
+                               "AP_grid) on all VAL scenes" if selection == "full_val"
+                               else "val_dice@0.5 on val_sample_ids"),
+            "val_bootstrap": int(args.val_bootstrap),
+            "workers": int(args.workers),
+            "hard_negative": hn_cfg,
+            "gpu_safety": (load_policy(pause_c=args.thermal_pause_c, resume_c=args.thermal_resume_c,
+                                       emergency_stop_c=args.thermal_emergency_c).as_dict()
+                           if dev["device"] == "cuda" else None),
+            "pacing": {"train_cooldown_ms": args.train_cooldown_ms,
+                       "eval_cooldown_ms": args.eval_cooldown_ms,
+                       "eval_chunk_size": args.eval_chunk_size,
+                       "eval_sync_every": args.eval_sync_every},
+            "git_dirty_at_create": git_dirty(),
         }
 
     if state in ("absent", "empty"):
@@ -1318,6 +1508,28 @@ def train_experiment(args, rows, split_map, split_data) -> Path:
     else:
         raise SystemExit("unexpected experiment state")
 
+    # A resumed run must continue under exactly the protocol it started with.
+    cfg_dice = exp.cfg.get("dice_mode", "per_sample")
+    if args.brightness_db is not None and args.brightness_db != exp.cfg.get("brightness_db", 0.0):
+        raise SystemExit("--brightness-db differs from the saved experiment config")
+    cfg_sel = exp.cfg.get("selection", "legacy_val_dice")
+    if args.dice_mode and args.dice_mode != cfg_dice:
+        raise SystemExit("--dice-mode %s differs from the experiment's %s" % (args.dice_mode, cfg_dice))
+    if args.selection and not args.tiny and args.selection != cfg_sel:
+        raise SystemExit("--selection %s differs from the experiment's %s" % (args.selection, cfg_sel))
+    selection = cfg_sel if not args.tiny else selection
+    cfg_stop = exp.cfg.get("stop_after_epoch")
+    if args.stop_after_epoch and int(args.stop_after_epoch) != (cfg_stop or 0):
+        raise SystemExit("--stop-after-epoch %s differs from the experiment's %s"
+                         % (args.stop_after_epoch, cfg_stop))
+    cfg_hn = exp.cfg.get("hard_negative")
+    if (cfg_hn or None) != (hn_cfg or None):
+        keys = ("index_sha256", "fraction")
+        if not cfg_hn or not hn_cfg or any(cfg_hn.get(k) != hn_cfg.get(k) for k in keys):
+            raise SystemExit("hard-negative settings differ from the experiment's config: "
+                             "config=%s now=%s" % ({k: (cfg_hn or {}).get(k) for k in keys},
+                                                   {k: (hn_cfg or {}).get(k) for k in keys}))
+
     # --- validation gates -----------------------------------------------------
     rep = dataset_report(rows, split_map, split_data)
     exp.log("=== dataset validation report ===")
@@ -1342,13 +1554,18 @@ def train_experiment(args, rows, split_map, split_data) -> Path:
     _pre_probe_weights = {k: v.detach().clone().to("cpu", copy=True)
                           for k, v in model.state_dict().items()}
     pos_weight = exp.cfg["pos_weight"]
-    loss_fn = BCEWithDiceLoss(pos_weight=pos_weight).to(dev["device"])
+    loss_fn = BCEWithDiceLoss(pos_weight=pos_weight,
+                              dice_mode=exp.cfg.get("dice_mode", "per_sample")).to(dev["device"])
     opt = torch.optim.AdamW(model.parameters(), lr=exp.cfg["lr"], weight_decay=1e-4)
     use_amp = bool(exp.cfg.get("amp", False))
     scaler = GradScaler("cuda", enabled=use_amp)
     epochs_total = int(exp.cfg["epochs"])
     sched = None if args.constant_lr \
         else torch.optim.lr_scheduler.CosineAnnealingLR(opt, T_max=max(1, epochs_total))
+    last_epoch = last_epoch_to_run(epochs_total, exp.cfg.get("stop_after_epoch"))
+    if last_epoch < epochs_total:
+        exp.log("schedule sized to %d epochs; run ends after epoch %d (stop_after_epoch)"
+                % (epochs_total, last_epoch))
 
     # --- batch sizing (fresh) vs preserved config (resume) ----------------------
     if state in ("absent", "empty") or (state == "partial" and args.new):
@@ -1390,6 +1607,9 @@ def train_experiment(args, rows, split_map, split_data) -> Path:
         start_epoch = done_epoch + 1
         best_dice = float(load_ck["best_val_dice"])
         best_epoch = int(load_ck["best_epoch"])
+        exp.best_selection_key = load_ck.get("best_selection_key")
+        if selection == "full_val" and best_epoch > 0 and exp.best_selection_key is None:
+            raise SystemExit("full_val resume: checkpoint has no best_selection_key")
         history = load_ck["history"]
         patience = max(0, start_epoch - 1 - best_epoch)
         exp.log("RESUMED at epoch %d (best val dice=%.4f @epoch %d)%s"
@@ -1446,7 +1666,15 @@ def train_experiment(args, rows, split_map, split_data) -> Path:
     ds = RealS1Dataset(train_rows, ["TRAIN"], split_map=split_map, augment=True,
                        crops_per_image=exp.cfg["crops_per_image"],
                        positive_fraction=float(exp.cfg["positive_fraction"]),
-                       seed=args.seed)
+                       seed=args.seed,
+                       hard_negative_fraction=float((exp.cfg.get("hard_negative") or {})
+                                                    .get("fraction", 0.0)),
+                       hard_negative_origins=hn_origins,
+                       brightness_db=float(exp.cfg.get("brightness_db", 0.0)))
+    if hn_origins:
+        exp.log("A2 sampler: %d TRAIN look-alike images with %d dark windows; fraction=%.2f"
+                % (len(hn_origins), sum(len(v) for v in hn_origins.values()),
+                   ds.hard_negative_fraction))
     loader = torch.utils.data.DataLoader(ds, batch_size=per_step, shuffle=True,
                                          num_workers=args.workers)
 
@@ -1474,15 +1702,17 @@ def train_experiment(args, rows, split_map, split_data) -> Path:
                    "cooldown_s": float(args.eval_cooldown_ms) / 1000.0}
     global_step = 0
     train_cooldown_s = max(0.0, float(args.train_cooldown_ms) / 1000.0)
-    thermal = make_thermal_guard(telemetry if args.telemetry else None, exp.log, float(args.thermal_pause_c),
-                                 float(args.thermal_resume_c),
-                                 float(args.thermal_max_wait_s))
-    if args.thermal_pause_c > 0 and thermal is None:
-        exp.log("WARNING: --thermal-pause-c set but telemetry is off; guard disabled")
+    safety = make_safety_watcher(args, telemetry if args.telemetry else None, exp.log,
+                                 dev["device"])
+    thermal = safety.check if safety is not None else None
+    if safety is not None:
+        import atexit
+        atexit.register(safety.close)
     exp.log("pacing: train_cooldown_ms=%d eval_cooldown_ms=%d thermal_pause_c=%s "
             "thermal_resume_c=%s (execution pacing only; math unchanged)"
             % (args.train_cooldown_ms, args.eval_cooldown_ms,
-               args.thermal_pause_c if thermal else "off", args.thermal_resume_c))
+               safety.policy.pause_c if safety else "off",
+               safety.policy.resume_c if safety else "off"))
 
     def pace() -> None:
         if train_cooldown_s:
@@ -1503,13 +1733,17 @@ def train_experiment(args, rows, split_map, split_data) -> Path:
                                      global_step=gstep_, batch=batch_, exc=exc)
 
     t0 = time.time()
-    for epoch in range(start_epoch, epochs_total + 1):
+    for epoch in range(start_epoch, last_epoch + 1):
         # resumed mid-epoch: training already ran, only validation is pending
         skip_train = eval_pending is not None and epoch == int(eval_pending["epoch"])
         model.train()
         tot, n = 0.0, 0
         tp, fp, fn = 0, 0, 0
         pos_px, tot_px = 0, 0
+        comp_sum = torch.zeros(3, dtype=torch.float64)  # bce, dice_positive, dice_empty
+        draws = Counter()       # (class, draw) -> crops
+        draws_empty = Counter()  # (class, draw) -> crops with an empty mask
+        draws_pos = Counter()    # (class, draw) -> positive pixels
         t_ep = time.time()
         opt.zero_grad(set_to_none=True)
         micro = 0
@@ -1554,6 +1788,14 @@ def train_experiment(args, rows, split_map, split_data) -> Path:
             micro += 1
             tot += float(loss.item()) * accum * img.size(0)
             n += img.size(0)
+            if loss_fn.last is not None:
+                comp_sum += loss_fn.last.double().cpu() * img.size(0)
+            msum = mask.flatten(1).sum(1).tolist()
+            for kl, dr, ms in zip(_meta.get("klass", []), _meta.get("draw", []), msum):
+                draws[(kl, dr)] += 1
+                draws_pos[(kl, dr)] += int(ms)
+                if ms == 0:
+                    draws_empty[(kl, dr)] += 1
             prob = torch.sigmoid(logits.detach().float())
             pred = (prob >= 0.5).float()
             tp += int((pred * mask).sum().item())
@@ -1592,6 +1834,14 @@ def train_experiment(args, rows, split_map, split_data) -> Path:
         tiou = tp / max(tp + fp + fn, 1.0)
         tdice = (2.0 * tp) / max(2.0 * tp + fp + fn, 1.0)
         ep_s = round(time.time() - t_ep, 2)
+        comp = (comp_sum / max(n, 1)).tolist()
+        sampling = {
+            "epoch": epoch, "crops": int(n), "positive_pixel_fraction": (pos_px / tot_px) if tot_px else 0.0,
+            "by_class_draw": {"%s/%s" % k: {"crops": v, "empty_crops": draws_empty[k],
+                                             "positive_pixels": draws_pos[k]}
+                              for k, v in sorted(draws.items())},
+            "note": ("counts come from per-crop metadata, valid for any --workers"),
+        }
 
         model.eval()
         if skip_train:
@@ -1599,51 +1849,124 @@ def train_experiment(args, rows, split_map, split_data) -> Path:
             tl, tiou, tdice = ts["train_loss"], ts["train_iou"], ts["train_dice"]
             ep_s, pos_px, tot_px = ts["epoch_seconds"], ts["pos_px"], ts["tot_px"]
             global_step = int(ts.get("global_step", global_step))
+            comp = ts.get("loss_components", [None, None, None])
+            sampling = ts.get("sampling", sampling)
             eval_pending = None
         else:
+            exp.path("logs").mkdir(parents=True, exist_ok=True)
+            exp.path("logs", "sampling_epoch_%02d.json" % epoch).write_text(
+                json.dumps(sampling, indent=1), encoding="utf-8")
             exp.save_preeval(epoch, model, opt, sched, scaler, history,
                              best_dice, best_epoch,
                              train_stats={"train_loss": tl, "train_iou": tiou,
                                           "train_dice": tdice, "epoch_seconds": ep_s,
                                           "pos_px": pos_px, "tot_px": tot_px,
-                                          "global_step": global_step})
-        val_res = evaluate_split(model, val_rows, split_map, ["VAL"],
-                                 tile=exp.cfg["tile"], device=dev["device"],
-                                 chunk_size=eval_pacing["chunk_size"],
-                                 sync_every=eval_pacing["sync_every"],
-                                 cooldown_s=eval_pacing["cooldown_s"],
-                                 telemetry=telemetry, throttle=thermal)
-        val_met = aggregate_metrics(val_res, 0.5)
-        val_loss = _raster_loss(model, val_rows, split_map, dev["device"],
-                                exp.cfg["tile"],
-                                cooldown_s=eval_pacing["cooldown_s"],
-                                telemetry=telemetry, throttle=thermal)
+                                          "global_step": global_step,
+                                          "loss_components": comp, "sampling": sampling})
+        bcd = sampling["by_class_draw"]
+        n_crops = max(1, sampling["crops"])
         lr_now = float(opt.param_groups[0]["lr"])
-        tsnap = telemetry.snapshot() if telemetry is not None else {}
         row = {
             "epoch": epoch, "train_loss": round(tl, 6), "train_iou": round(tiou, 6),
-            "train_dice": round(tdice, 6), "val_loss": round(val_loss, 6),
-            "val_iou": round(float(val_met["iou"]), 6),
-            "val_dice": round(float(val_met["dice"]), 6),
-            "val_precision": round(float(val_met["precision"]), 6),
-            "val_recall": round(float(val_met["recall"]), 6),
-            "val_fpr": round(float(val_met["false_positive_rate"]), 6),
-            "val_fnr": round(float(val_met["false_negative_rate"]), 6),
-            "val_pr_auc": round(float(val_met["pr_auc"]), 6),
-            "val_roc_auc": round(float(val_met["roc_auc"]), 6),
+            "train_dice": round(tdice, 6),
             "lr": lr_now, "positive_fraction": (pos_px / tot_px) if tot_px else 0.0,
             "epoch_seconds": ep_s,
-            "gpu_temp_c": tsnap.get("gpu_temp"),
-            "gpu_power_w": tsnap.get("gpu_power_w"),
+            "train_bce": None if comp[0] is None else round(comp[0], 6),
+            "train_dice_positive": None if comp[1] is None else round(comp[1], 6),
+            "train_dice_empty": None if comp[2] is None else round(comp[2], 6),
+            "empty_crop_fraction": round(sum(v["empty_crops"] for v in bcd.values()) / n_crops, 6),
+            "crops_hard_negative": sum(v["crops"] for k, v in bcd.items() if k.endswith("/hard_negative")),
+            "crops_lookalike": sum(v["crops"] for k, v in bcd.items() if k.startswith("lookalike/")),
         }
+
+        if selection == "full_val":
+            val_dir = exp.path("val")
+            val_dir.mkdir(parents=True, exist_ok=True)
+            partial = val_dir / ("epoch_%02d.partial.jsonl" % epoch)
+            if not skip_train and partial.exists():
+                partial.unlink()  # weights changed since that partial pass
+            th0 = safety.stats() if safety is not None else {}
+            table, val_loss, val_s = full_val_evaluate(
+                model, val_rows, split_map, tile=exp.cfg["tile"], device=dev["device"],
+                eval_pacing=eval_pacing, telemetry=telemetry, throttle=thermal,
+                dice_mode=exp.cfg.get("dice_mode", "per_sample"), partial_path=partial,
+                log=exp.log, expected_scenes=n_val_split)
+            real_s1_val.save_table(table, val_dir / ("epoch_%02d_scenes.npz" % epoch))
+            summ = real_s1_val.summarize(table, n_boot=int(exp.cfg.get("val_bootstrap", 1000)),
+                                         seed=int(args.seed))
+            summ.update({"epoch": epoch, "checkpoint_weights": "end of epoch %d" % epoch,
+                         "val_seconds": round(val_s, 1)})
+            (val_dir / ("epoch_%02d_summary.json" % epoch)).write_text(
+                json.dumps(summ, indent=1), encoding="utf-8")
+            partial.unlink(missing_ok=True)
+            at05 = summ["at_threshold_0.5"]["global"]
+            rep_t = summ["at_report_threshold"]
+            op = summ["operating_point_global"]
+            th1 = safety.stats() if safety is not None else {}
+            row.update({
+                "val_loss": round(val_loss, 6),
+                "val_iou": at05["iou"], "val_dice": at05["dice"],
+                "val_precision": at05["precision"], "val_recall": at05["recall"],
+                "val_fpr": at05["false_positive_rate"], "val_fnr": round(1 - at05["recall"], 6),
+                "val_pr_auc": summ["ap_grid_global"], "val_roc_auc": None,
+                "val_scenes": summ["n_scenes"], "val_ap_grid": summ["ap_grid_global"],
+                "val_r_at_p70": op.get("recall") if op.get("reachable") else None,
+                "val_p70_threshold": op.get("threshold") if op.get("reachable") else None,
+                "val_max_precision": summ["max_global_precision"],
+                "val_report_threshold": summ["report_threshold"],
+                "val_oil_precision": rep_t["oil_scenes"]["precision"],
+                "val_oil_recall": rep_t["oil_scenes"]["recall"],
+                "val_no_oil_fpr": rep_t["no_oil_pixel_fpr"],
+                "val_lookalike_fpr": rep_t["lookalike_pixel_fpr"],
+                "val_object_f1": rep_t["objects"]["object_f1"],
+                "selection_key": json.dumps(summ["selection_key"]),
+                "val_seconds": round(val_s, 1),
+                "thermal_pauses": th1.get("pauses", 0) - th0.get("pauses", 0),
+                "thermal_paused_s": round(th1.get("paused_s", 0) - th0.get("paused_s", 0), 1),
+            })
+            key = summ["selection_key"]
+            improved = exp.best_selection_key is None or key > list(exp.best_selection_key)
+            if improved:
+                exp.best_selection_key = key
+            val_line = real_s1_val.headline(summ)
+            cur_dice = float(at05["dice"])
+        else:
+            val_res = evaluate_split(model, val_rows, split_map, ["VAL"],
+                                     tile=exp.cfg["tile"], device=dev["device"],
+                                     chunk_size=eval_pacing["chunk_size"],
+                                     sync_every=eval_pacing["sync_every"],
+                                     cooldown_s=eval_pacing["cooldown_s"],
+                                     telemetry=telemetry, throttle=thermal)
+            val_met = aggregate_metrics(val_res, 0.5)
+            val_loss = _raster_loss(model, val_rows, split_map, dev["device"],
+                                    exp.cfg["tile"],
+                                    cooldown_s=eval_pacing["cooldown_s"],
+                                    telemetry=telemetry, throttle=thermal)
+            row.update({
+                "val_loss": round(val_loss, 6),
+                "val_iou": round(float(val_met["iou"]), 6),
+                "val_dice": round(float(val_met["dice"]), 6),
+                "val_precision": round(float(val_met["precision"]), 6),
+                "val_recall": round(float(val_met["recall"]), 6),
+                "val_fpr": round(float(val_met["false_positive_rate"]), 6),
+                "val_fnr": round(float(val_met["false_negative_rate"]), 6),
+                "val_pr_auc": round(float(val_met["pr_auc"]), 6),
+                "val_roc_auc": round(float(val_met["roc_auc"]), 6),
+                "val_scenes": len(val_res),
+            })
+            cur_dice = float(val_met["dice"])
+            improved = cur_dice > best_dice
+            val_line = "val_dice=%.4f val_iou=%.4f" % (val_met["dice"], val_met["iou"])
+        tsnap = telemetry.snapshot() if telemetry is not None else {}
+        row["gpu_temp_c"] = tsnap.get("gpu_temp")
+        row["gpu_power_w"] = tsnap.get("gpu_power_w")
         history.append(row)
         exp.append_history(row)
         if telemetry is not None:
             exp.log("  [RGB] %s" % temp_summary_line(telemetry))
 
-        improved = float(val_met["dice"]) > best_dice
         if improved:
-            best_dice = float(val_met["dice"])
+            best_dice = cur_dice
             best_epoch = epoch
             patience = 0
         else:
@@ -1660,17 +1983,22 @@ def train_experiment(args, rows, split_map, split_data) -> Path:
             "experiment_id": args.experiment, "config": exp.cfg,
             "hardware": dev, "git_commit": git_commit(), "git_dirty": git_dirty(),
             "dataset": rep,
-            "best": {"epoch": best_epoch, "val_dice": best_dice},
+            "best": {"epoch": best_epoch, "val_dice_at_0.5": best_dice,
+                     "selection": selection, "selection_key": exp.best_selection_key},
             "epochs": history, "training_seconds": round(time.time() - t0, 1),
         })
-        exp.log("  epoch %02d/%02d train_loss=%.4f train_iou=%.4f train_dice=%.4f "
-                "val_dice=%.4f val_iou=%.4f [%.0fs] lr=%.2e"
-                % (epoch, epochs_total, tl, tiou, tdice, val_met["dice"],
-                   val_met["iou"], ep_s, lr_now))
+        exp.log("  epoch %02d/%02d train_loss=%.4f (bce=%s dice_pos=%s dice_empty=%s) "
+                "train_dice=%.4f | %s [%.0fs] lr=%.2e%s"
+                % (epoch, epochs_total, tl, row["train_bce"], row["train_dice_positive"],
+                   row["train_dice_empty"], tdice, val_line, ep_s, lr_now,
+                   "  * best" if improved else ""))
 
         if args.patience and not args.tiny and patience >= args.patience:
             exp.log("  early stopping at epoch %d (patience %d)" % (epoch, args.patience))
             break
+
+    if selection == "full_val":
+        return _finish_full_val(exp, args, dev, rep, history, t0, telemetry, monitor, safety)
 
     # --- best model: VAL threshold scan + predictions ---------------------------
     best_ck = exp.load_checkpoint("checkpoint_best.pt")
@@ -1715,6 +2043,51 @@ def train_experiment(args, rows, split_map, split_data) -> Path:
                best_scan["threshold"]))
     if monitor is not None:
         monitor.stop()
+    exp.close()
+    return exp.dir
+
+
+def _finish_full_val(exp, args, dev, rep, history, t0, telemetry, monitor, safety) -> Path:
+    """Final metrics for selection=full_val. The best epoch's full-VAL pass
+    already ran on exactly the weights stored in checkpoint_best.pt, so no
+    re-evaluation (and no multi-GB val_predictions.pt) is needed; the
+    threshold is the VAL operating point of that pass. TEST is NOT touched."""
+    best_ck = exp.load_checkpoint("checkpoint_best.pt")
+    best_epoch = int(best_ck["best_epoch"])
+    summ = json.loads(exp.path("val", "epoch_%02d_summary.json" % best_epoch)
+                      .read_text(encoding="utf-8"))
+    _fig_training_curve(exp.dir, history)
+    if telemetry is not None:
+        exp.log("[RGB/END] " + temp_summary_line(telemetry)
+                + " | watchdog_events=%d" % telemetry.watchdog_events)
+    final = {
+        "experiment_id": args.experiment,
+        "best": {"epoch": best_epoch, "selection": "full_val",
+                 "selection_rule": exp.cfg.get("selection_rule"),
+                 "selection_key": summ["selection_key"],
+                 "operating_point_global": summ["operating_point_global"],
+                 "operating_point_oil_scenes": summ["operating_point_oil_scenes"],
+                 "report_threshold": summ["report_threshold"], "report_rule": summ["report_rule"],
+                 "at_report_threshold": summ["at_report_threshold"],
+                 "ap_grid_global": summ["ap_grid_global"], "bootstrap": summ["bootstrap"],
+                 "val_summary_file": str(exp.path("val", "epoch_%02d_summary.json" % best_epoch))},
+        "val_protocol": real_s1_val.PROTOCOL_VERSION,
+        "train_positive_pixels": rep["train_positive_pixels"],
+        "training_seconds": round(time.time() - t0, 1),
+        "thermal": safety.stats() if safety is not None else None,
+        "checkpoint": str(exp.ckpt_dir / "checkpoint_best.pt"),
+        "test_evaluated": False,
+        "finished_at": datetime.now(timezone.utc).isoformat(),
+    }
+    exp.write_metrics({"experiment_id": args.experiment, "config": exp.cfg,
+                       "hardware": dev, "git_commit": git_commit(), "git_dirty": git_dirty(),
+                       "dataset": rep, "epochs": history, **final})
+    exp.log("DONE in %.1fs | best epoch %d (full VAL, %d scenes) | %s"
+            % (final["training_seconds"], best_epoch, summ["n_scenes"], real_s1_val.headline(summ)))
+    if monitor is not None:
+        monitor.stop()
+    if safety is not None:
+        safety.close()
     exp.close()
     return exp.dir
 
@@ -2212,10 +2585,15 @@ def main() -> int:
     ap.add_argument("--crops", type=int, default=16, help="crops per image per epoch")
     ap.add_argument("--tile", type=int, default=256)
     ap.add_argument("--positive-fraction", type=float, default=0.5)
+    ap.add_argument("--brightness-db", type=float, default=None,
+                    help="TRAIN-only shared-channel uniform dB shift, amplitude 0..3; default off")
     ap.add_argument("--pos-weight", type=float, default=-1.0,
                     help="-1=auto from TRAIN, 0=unweighted, >0 explicit")
     ap.add_argument("--max-pos-weight", type=float, default=0.0,
                     help="cap auto/explicit pos_weight (>0); 0 = uncapped")
+    ap.add_argument("--stop-after-epoch", type=int, default=0,
+                    help="end the run after this epoch; the cosine LR schedule stays sized "
+                         "to --epochs, so epoch k gets the same LR as in a full run (0 = all)")
     ap.add_argument("--constant-lr", action="store_true",
                     help="no LR schedule (constant lr); default cosine")
     ap.add_argument("--train-images", type=int, default=0,
@@ -2262,13 +2640,25 @@ def main() -> int:
     ap.add_argument("--train-cooldown-ms", type=int, default=0,
                     help="sleep ms after each optimizer step (pacing only; "
                          "lowers GPU duty cycle, math unchanged)")
-    ap.add_argument("--thermal-pause-c", type=float, default=0.0,
-                    help="pause training/validation while GPU temp >= this "
-                         "(needs telemetry; 0=off)")
-    ap.add_argument("--thermal-resume-c", type=float, default=80.0,
-                    help="resume once GPU temp <= this after a thermal pause")
-    ap.add_argument("--thermal-max-wait-s", type=float, default=600.0,
-                    help="longest single thermal pause before continuing anyway")
+    # GPU safety is mandatory on CUDA and comes from configs/gpu_safety.yaml;
+    # these flags may only make it STRICTER (looser / <=0 values are refused).
+    ap.add_argument("--thermal-pause-c", type=float, default=None,
+                    help="stricter pause threshold than configs/gpu_safety.yaml")
+    ap.add_argument("--thermal-resume-c", type=float, default=None,
+                    help="stricter resume threshold than configs/gpu_safety.yaml")
+    ap.add_argument("--thermal-emergency-c", type=float, default=None,
+                    help="stricter emergency-stop threshold than configs/gpu_safety.yaml")
+    ap.add_argument("--selection", choices=["full_val", "legacy_val_dice"], default=None,
+                    help="model-selection protocol (default full_val: all VAL scenes, "
+                         "lexicographic P>=0.70-reachable / recall@P>=0.70 / AP_grid)")
+    ap.add_argument("--dice-mode", choices=list(DICE_MODES), default=None,
+                    help="per_sample (baseline, default) or positive_only (A1)")
+    ap.add_argument("--val-bootstrap", type=int, default=1000,
+                    help="scene-bootstrap replicates for full-VAL 95%% intervals")
+    ap.add_argument("--hard-negative-index", default="",
+                    help="A2: dark-window index JSON from build_real_s1_hard_negative_index.py")
+    ap.add_argument("--hard-negative-fraction", type=float, default=0.0,
+                    help="A2: probability a TRAIN look-alike crop is drawn from a dark window")
     args = ap.parse_args()
 
     if args.cuda_launch_blocking:
@@ -2297,8 +2687,24 @@ def main() -> int:
         raise SystemExit("no downloaded rows in %s - run fetch_real_s1.py first" % MANIFEST_CSV)
 
     try:
+        load_policy(pause_c=args.thermal_pause_c, resume_c=args.thermal_resume_c,
+                    emergency_stop_c=args.thermal_emergency_c)  # refuse looser limits early
+    except ValueError as exc:
+        raise SystemExit("gpu safety: %s" % exc)
+    try:
         train_experiment(args, rows, split_map, split_data)
         return 0
+    except ThermalEmergency as exc:
+        msg = "THERMAL EMERGENCY STOP (%s); exit %d -> supervisor cools down and resumes" \
+              % (exc, THERMAL_EXIT_CODE)
+        print(msg, flush=True)
+        try:
+            with open(EXPERIMENTS_DIR / args.experiment / "logs" / "training.log", "a",
+                      encoding="utf-8") as fh:
+                fh.write(msg + "\n")
+        except Exception:  # noqa: BLE001
+            pass
+        return THERMAL_EXIT_CODE
     except Exception as exc:  # noqa: BLE001 -- sidecar then propagate
         write_crash_sidecar(args.experiment, exc, traceback.format_exc())
         raise

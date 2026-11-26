@@ -45,7 +45,7 @@ export const CandidateVesselCard: React.FC<CandidateVesselCardProps> = ({
           ? 'bg-[#0f1b2d] border-cyan-500/80 shadow-lg shadow-cyan-950/50 ring-1 ring-cyan-500/40'
           : isTopRanked
           ? 'bg-[#0a121e] border-amber-500/40 hover:border-amber-500/80 hover:bg-[#0c1626]'
-          : 'bg-[#070d18] border-slate-800 hover:border-slate-700 hover:bg-[#091220]'
+          : 'bg-[#070d18] border-mx-border hover:border-mx-border hover:bg-[#091220]'
       }`}
     >
       {/* Top Banner Tag */}
@@ -65,7 +65,7 @@ export const CandidateVesselCard: React.FC<CandidateVesselCardProps> = ({
           <div className="flex items-center gap-2 mb-1">
             <div
               className={`p-1.5 rounded-lg ${
-                isTopRanked ? 'bg-amber-500/10 text-amber-400' : 'bg-slate-800 text-slate-300'
+                isTopRanked ? 'bg-amber-500/10 text-amber-400' : 'bg-slate-800 text-mx-text'
               }`}
             >
               <Ship className="w-4 h-4" />
@@ -74,7 +74,7 @@ export const CandidateVesselCard: React.FC<CandidateVesselCardProps> = ({
               <h4 className="text-xs font-bold text-white tracking-wide truncate">
                 {candidate.vessel?.vessel_name || 'UNKNOWN VESSEL'}
               </h4>
-              <div className="flex items-center gap-2 text-[10px] font-mono text-slate-400">
+              <div className="flex items-center gap-2 text-[10px] font-mono text-mx-secondary">
                 <span>MMSI: {candidate.vessel?.mmsi}</span>
                 <span>•</span>
                 <span>{candidate.vessel?.flag || 'PAN'}</span>
@@ -83,20 +83,20 @@ export const CandidateVesselCard: React.FC<CandidateVesselCardProps> = ({
           </div>
 
           {/* Key Metrics Grid */}
-          <div className="grid grid-cols-2 gap-2 mt-2.5 pt-2 border-t border-slate-800/80 text-[10px] font-mono">
-            <div className="flex items-center gap-1.5 text-slate-400">
+          <div className="grid grid-cols-2 gap-2 mt-2.5 pt-2 border-t border-mx-border/80 text-[10px] font-mono">
+            <div className="flex items-center gap-1.5 text-mx-secondary">
               <MapPin className="w-3 h-3 text-cyan-400" />
-              <span>Dist: <b className="text-slate-200">{candidate.evidence_summary?.closest_distance_km ? candidate.evidence_summary.closest_distance_km.toFixed(1) : '1.2'} km</b></span>
+              <span>Dist: <b className="text-mx-text">{candidate.evidence_summary?.closest_distance_km ? candidate.evidence_summary.closest_distance_km.toFixed(1) : '1.2'} km</b></span>
             </div>
-            <div className="flex items-center gap-1.5 text-slate-400">
+            <div className="flex items-center gap-1.5 text-mx-secondary">
               <Gauge className="w-3 h-3 text-cyan-400" />
-              <span>Speed: <b className="text-slate-200">{(candidate.evidence_summary?.speed_at_closest_knots || 12.4).toFixed(1)} kn</b></span>
+              <span>Speed: <b className="text-mx-text">{(candidate.evidence_summary?.speed_at_closest_knots || 12.4).toFixed(1)} kn</b></span>
             </div>
           </div>
 
           {/* Breakdown Factor Bars */}
           <div className="mt-2.5 space-y-1 text-[9px] font-mono">
-            <div className="flex items-center justify-between text-slate-400">
+            <div className="flex items-center justify-between text-mx-secondary">
               <span>Spatio-Temporal Prox:</span>
               <span className="text-cyan-300">{Math.round(candidate.spatial_proximity_score || 0)}%</span>
             </div>
@@ -120,7 +120,7 @@ export const CandidateVesselCard: React.FC<CandidateVesselCardProps> = ({
             }
           />
           <button
-            className="mt-2 p-1 rounded-md bg-slate-900 border border-slate-800 hover:border-cyan-500/50 text-slate-400 hover:text-cyan-300 transition-colors"
+            className="mt-2 p-1 rounded-md bg-mx-bg border border-mx-border hover:border-cyan-500/50 text-mx-secondary hover:text-cyan-300 transition-colors"
             title="Inspect Dossier"
           >
             <ChevronRight className="w-3.5 h-3.5" />

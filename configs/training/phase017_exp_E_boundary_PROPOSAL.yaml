@@ -1,0 +1,12 @@
+# Phase 0.17 Experiment E — boundary-aware supervision (research)
+status: PROPOSED_NOT_EXECUTED
+experiment_id: CANTARELL_V3_BOUNDARY_V1
+init_checkpoint: experiments/ml_v3/cantarell_sos_finetune_v0/checkpoints/checkpoint_best.pt
+output_dir: experiments/ml_v3/cantarell_boundary_v1
+loss:
+  primary: masked_bce_dice
+  auxiliary_boundary_bce_weight: 0.1
+  boundary_band_px: 3
+note: derive boundary band from GT morphology; not implemented — design only
+risk: complexity + misaligned boundaries on coarse masks
+benefit: thin structure emphasis without global FN flood

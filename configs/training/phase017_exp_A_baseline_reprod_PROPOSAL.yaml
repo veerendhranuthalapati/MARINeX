@@ -1,0 +1,7 @@
+# Phase 0.17 Experiment A — baseline reproduction reference (DO NOT EXECUTE in 0.17)
+experiment_id: CANTARELL_V3_BASELINE_REPRO
+status: PROPOSED_NOT_EXECUTED
+reference: experiments/ml_v3/cantarell_sos_finetune_v0
+init_checkpoint: experiments/ml_v2/sos_vv_baseline_seed42/checkpoints/checkpoint_best.pt
+expected_outcome: match phase 0.16 val/test within float tolerance
+purpose: control arm for future recall experiments

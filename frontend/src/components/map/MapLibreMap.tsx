@@ -5,6 +5,7 @@ import { OilSlick, DriftSimulation, AISPoint, VesselCandidate, SatelliteScene } 
 import { useMarinexStore } from '../../store/useMarinexStore';
 import { Layers, Eye, EyeOff, Navigation, Maximize2, RotateCcw } from 'lucide-react';
 import { CategoryBadge } from '../ui/CategoryBadge';
+import { buildFallbackStyle, getMapRuntimeConfig } from '../../config/mapEnv';
 
 interface MapLibreMapProps {
   scene?: SatelliteScene | null;
@@ -16,6 +17,9 @@ interface MapLibreMapProps {
   center?: [number, number]; // [lng, lat]
   zoom?: number;
   height?: string;
+  variant?: 'default' | 'command';
+  selectedSlickId?: string | null;
+  onSelectSlick?: (slick: OilSlick) => void;
   onSelectCandidate?: (candidate: VesselCandidate) => void;
 }
 
@@ -29,19 +33,60 @@ export const MapLibreMap: React.FC<MapLibreMapProps> = ({
   center = [71.30, 19.25], // MapLibre uses [lng, lat]
   zoom = 8.8,
   height = '600px',
+  variant = 'default',
+  selectedSlickId = null,
+  onSelectSlick,
   onSelectCandidate,
 }) => {
   const mapContainer = useRef<HTMLDivElement>(null);
   const mapRef = useRef<maplibregl.Map | null>(null);
   const [showLayerPanel, setShowLayerPanel] = useState(false);
+  const mapConfigRef = useRef(getMapRuntimeConfig());
 
   const {
     mapLayers,
     toggleMapLayer,
     selectedCandidateMmsi,
+    mapFocusLngLat,
+    setMapFocusLngLat,
     openEvidenceDrawer,
+    sarOverlayOpacity,
+    setSarOverlayOpacity,
+    sarOverlayAvailable,
+    setSarOverlayAvailable,
     timelineHours,
+    gibsLayerId,
+    gibsDate,
+    gibsOpacity,
   } = useMarinexStore();
+
+  const ensureGibsRasterLayer = (map: maplibregl.Map) => {
+    const tileUrl = `/api/v1/earthdata/gibs/tiles/${gibsLayerId}/${gibsDate}/{z}/{x}/{y}.jpg`;
+    if (!map.getSource('gibs-src')) {
+      map.addSource('gibs-src', {
+        type: 'raster',
+        tiles: [tileUrl],
+        tileSize: 256,
+      });
+      map.addLayer(
+        {
+          id: 'gibs-raster',
+          type: 'raster',
+          source: 'gibs-src',
+          paint: { 'raster-opacity': gibsOpacity },
+        },
+        map.getLayer('slick-fill') ? 'slick-fill' : undefined
+      );
+    }
+    map.setPaintProperty('gibs-raster', 'raster-opacity', gibsOpacity);
+    map.setLayoutProperty('gibs-raster', 'visibility', mapLayers.nasaGibsOverlay ? 'visible' : 'none');
+  };
+
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || !map.isStyleLoaded()) return;
+    ensureGibsRasterLayer(map);
+  }, [gibsLayerId, gibsDate, gibsOpacity, mapLayers.nasaGibsOverlay]);
 
   // Combine single slick with slicks list
   const allSlicks = React.useMemo(() => {
@@ -66,39 +111,59 @@ export const MapLibreMap: React.FC<MapLibreMapProps> = ({
     return map;
   }, [aisPoints]);
 
+  const ensureSarRasterLayer = (map: maplibregl.Map) => {
+    const cfg = mapConfigRef.current;
+    if (!cfg.sarTileTemplate) {
+      setSarOverlayAvailable(false);
+      return;
+    }
+    setSarOverlayAvailable(true);
+    const sourceId = 'mx-sar-raster';
+    if (!map.getSource(sourceId)) {
+      const source: maplibregl.RasterSourceSpecification = {
+        type: 'raster',
+        tiles: [cfg.sarTileTemplate],
+        tileSize: 256,
+        attribution: 'SAR acquisition overlay (configured provider)',
+      };
+      if (cfg.sarBounds) {
+        source.bounds = cfg.sarBounds;
+      }
+      map.addSource(sourceId, source);
+      const beforeId = map.getLayer('slick-fill') ? 'slick-fill' : undefined;
+      map.addLayer(
+        {
+          id: 'mx-sar-raster-layer',
+          type: 'raster',
+          source: sourceId,
+          paint: { 'raster-opacity': sarOverlayOpacity },
+          layout: { visibility: mapLayers.sarRasterOverlay ? 'visible' : 'none' },
+        },
+        beforeId
+      );
+    }
+  };
+
   // Initialize Map
   useEffect(() => {
     if (!mapContainer.current || mapRef.current) return;
 
+    const cfg = mapConfigRef.current;
+    const style = cfg.styleUrl ?? buildFallbackStyle(cfg);
+
     const map = new maplibregl.Map({
       container: mapContainer.current,
-      style: {
-        version: 8,
-        sources: {
-          'carto-dark': {
-            type: 'raster',
-            tiles: [
-              'https://a.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}@2x.png',
-              'https://b.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}@2x.png',
-              'https://c.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}@2x.png',
-            ],
-            tileSize: 256,
-            attribution: '&copy; CartoDB &copy; OpenStreetMap',
-          },
-        },
-        layers: [
-          {
-            id: 'carto-dark-tiles',
-            type: 'raster',
-            source: 'carto-dark',
-            minzoom: 0,
-            maxzoom: 20,
-          },
-        ],
-      },
+      style,
       center: center,
       zoom: zoom,
       attributionControl: false,
+      transformRequest: (url) => {
+        if (cfg.publicToken && url.includes('mapbox') && !url.includes('access_token=')) {
+          const sep = url.includes('?') ? '&' : '?';
+          return { url: `${url}${sep}access_token=${cfg.publicToken}` };
+        }
+        return { url };
+      },
     });
 
     map.addControl(new maplibregl.NavigationControl({ showCompass: true }), 'bottom-right');
@@ -106,13 +171,45 @@ export const MapLibreMap: React.FC<MapLibreMapProps> = ({
     map.on('load', () => {
       mapRef.current = map;
       updateMapSources(map);
+      ensureSarRasterLayer(map);
+      ensureGibsRasterLayer(map);
     });
 
     return () => {
       map.remove();
       mapRef.current = null;
+      setSarOverlayAvailable(false);
     };
-  }, []);
+  }, [setSarOverlayAvailable]);
+
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || !map.getLayer('slick-fill')) return;
+
+    const onClick = (e: maplibregl.MapMouseEvent & { features?: maplibregl.MapGeoJSONFeature[] }) => {
+      const feat = e.features?.[0];
+      const sid = feat?.properties?.id as string | undefined;
+      const target = allSlicks.find((s) => s.id === sid);
+      if (target && onSelectSlick) {
+        onSelectSlick(target);
+        map.flyTo({ center: e.lngLat.toArray() as [number, number], zoom: 9.5, speed: 1.1 });
+      }
+    };
+    map.on('click', 'slick-fill', onClick);
+    const onEnter = () => {
+      map.getCanvas().style.cursor = 'pointer';
+    };
+    const onLeave = () => {
+      map.getCanvas().style.cursor = '';
+    };
+    map.on('mouseenter', 'slick-fill', onEnter);
+    map.on('mouseleave', 'slick-fill', onLeave);
+    return () => {
+      map.off('click', 'slick-fill', onClick);
+      map.off('mouseenter', 'slick-fill', onEnter);
+      map.off('mouseleave', 'slick-fill', onLeave);
+    };
+  }, [allSlicks, onSelectSlick]);
 
   // Update GeoJSON Sources and Layers whenever data changes
   const updateMapSources = (map: maplibregl.Map) => {
@@ -125,7 +222,7 @@ export const MapLibreMap: React.FC<MapLibreMapProps> = ({
         conf: s.confidence_score,
         detected_at: s.detected_at,
       },
-      geometry: s.polygon_geojson,
+      geometry: s.polygon_geojson ?? s.geometry,
     }));
 
     const slickSource = map.getSource('slicks-src') as maplibregl.GeoJSONSource;
@@ -141,19 +238,28 @@ export const MapLibreMap: React.FC<MapLibreMapProps> = ({
         type: 'fill',
         source: 'slicks-src',
         paint: {
-          'fill-color': '#ef4444',
-          'fill-opacity': 0.65,
+          'fill-color': [
+            'case',
+            ['==', ['get', 'id'], selectedSlickId ?? ''],
+            '#35D5F5',
+            '#1677FF',
+          ],
+          'fill-opacity': 0.45,
         },
       });
 
-      // Outline Layer (OBSERVED - Glowing border)
       map.addLayer({
         id: 'slick-outline',
         type: 'line',
         source: 'slicks-src',
         paint: {
-          'line-color': '#f87171',
-          'line-width': 2.5,
+          'line-color': [
+            'case',
+            ['==', ['get', 'id'], selectedSlickId ?? ''],
+            '#35D5F5',
+            '#1455A0',
+          ],
+          'line-width': ['case', ['==', ['get', 'id'], selectedSlickId ?? ''], 3, 2],
         },
       });
     } else {
@@ -329,7 +435,7 @@ export const MapLibreMap: React.FC<MapLibreMapProps> = ({
         source: 'vessel-points-src',
         paint: {
           'circle-radius': ['case', ['get', 'isPrimary'], 9, 6],
-          'circle-color': ['case', ['get', 'isPrimary'], '#ef4444', ['get', 'isSelected'], '#38bdf8', '#0284c7'],
+          'circle-color': ['case', ['get', 'isPrimary'], '#ef4444', ['get', 'isSelected'], '#2F6BFF', '#3d5a99'],
           'circle-stroke-color': '#ffffff',
           'circle-stroke-width': 1.5,
         },
@@ -356,7 +462,33 @@ export const MapLibreMap: React.FC<MapLibreMapProps> = ({
     if (mapRef.current && mapRef.current.isStyleLoaded()) {
       updateMapSources(mapRef.current);
     }
-  }, [allSlicks, drift, aisPoints, candidates, selectedCandidateMmsi]);
+  }, [allSlicks, drift, aisPoints, candidates, selectedCandidateMmsi, selectedSlickId]);
+
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || !map.isStyleLoaded() || !selectedSlickId) return;
+    if (map.getLayer('slick-fill')) {
+      map.setPaintProperty('slick-fill', 'fill-color', [
+        'case',
+        ['==', ['get', 'id'], selectedSlickId],
+        '#35D5F5',
+        '#1677FF',
+      ]);
+      map.setPaintProperty('slick-outline', 'line-color', [
+        'case',
+        ['==', ['get', 'id'], selectedSlickId],
+        '#35D5F5',
+        '#1455A0',
+      ]);
+    }
+  }, [selectedSlickId]);
+
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || !mapFocusLngLat) return;
+    map.flyTo({ center: mapFocusLngLat, zoom: 9.2, speed: 1.2 });
+    setMapFocusLngLat(null);
+  }, [mapFocusLngLat, setMapFocusLngLat]);
 
   // Handle Layer Toggles
   useEffect(() => {
@@ -380,7 +512,15 @@ export const MapLibreMap: React.FC<MapLibreMapProps> = ({
     if (map.getLayer('vessel-points')) {
       map.setLayoutProperty('vessel-points', 'visibility', mapLayers.candidateVessels ? 'visible' : 'none');
     }
-  }, [mapLayers]);
+    if (map.getLayer('mx-sar-raster-layer')) {
+      map.setLayoutProperty(
+        'mx-sar-raster-layer',
+        'visibility',
+        mapLayers.sarRasterOverlay ? 'visible' : 'none'
+      );
+      map.setPaintProperty('mx-sar-raster-layer', 'raster-opacity', sarOverlayOpacity);
+    }
+  }, [mapLayers, sarOverlayOpacity]);
 
   // FlyTo selected candidate vessel
   useEffect(() => {
@@ -399,19 +539,24 @@ export const MapLibreMap: React.FC<MapLibreMapProps> = ({
     }
   }, [selectedCandidateMmsi, vesselTrajectories]);
 
+  const shellClass =
+    variant === 'command'
+      ? 'relative w-full h-full overflow-hidden bg-[#05070B]'
+      : 'relative w-full rounded-2xl overflow-hidden border border-mx-border bg-[#060b13] shadow-2xl';
+
   return (
-    <div className="relative w-full rounded-2xl overflow-hidden border border-slate-800 bg-[#060b13] shadow-2xl">
+    <div className={shellClass}>
       {/* Tactical GIS View Header Ticker */}
-      <div className="absolute top-4 left-4 z-10 flex items-center gap-3 bg-[#060b14]/90 backdrop-blur-md border border-slate-800/80 px-3.5 py-1.5 rounded-xl shadow-xl font-mono text-xs">
+      <div className="absolute top-4 left-4 z-10 flex items-center gap-3 bg-[#060b14]/90 backdrop-blur-md border border-mx-border/80 px-3.5 py-1.5 rounded-xl shadow-xl font-mono text-xs">
         <div className="flex items-center gap-2">
           <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
           <span className="font-bold text-white tracking-wider uppercase">
-            MapLibre Tactical GIS
+            MapLibre — geospatial workspace
           </span>
         </div>
-        <span className="text-slate-500">•</span>
-        <span className="text-cyan-400 font-semibold">19.25°N, 71.30°E</span>
-        <span className="text-slate-500">•</span>
+        <span className="text-mx-muted">•</span>
+        <span className="text-mx-primary font-semibold">19.25°N, 71.30°E</span>
+        <span className="text-mx-muted">•</span>
         <CategoryBadge category="DEMO_DATA" size="xs" />
       </div>
 
@@ -419,105 +564,161 @@ export const MapLibreMap: React.FC<MapLibreMapProps> = ({
       <div className="absolute top-4 right-4 z-10">
         <button
           onClick={() => setShowLayerPanel(!showLayerPanel)}
-          className="flex items-center gap-2 px-3 py-1.5 rounded-xl bg-[#0a101d]/90 hover:bg-[#0e172a] border border-slate-700/80 text-xs font-mono font-bold text-slate-200 shadow-xl backdrop-blur-md transition-colors"
+          className="flex items-center gap-2 px-3 py-1.5 rounded-xl bg-[#0a101d]/90 hover:bg-[#0e172a] border border-mx-border/80 text-xs font-mono font-bold text-mx-text shadow-xl backdrop-blur-md transition-colors"
         >
-          <Layers className="w-4 h-4 text-cyan-400" />
+          <Layers className="w-4 h-4 text-mx-primary" />
           <span>LAYERS</span>
         </button>
 
         {showLayerPanel && (
-          <div className="absolute right-0 mt-2 w-64 bg-[#0a101d] border border-slate-700/80 rounded-2xl p-3.5 shadow-2xl space-y-2.5 backdrop-blur-md z-30">
-            <span className="text-[10px] font-mono uppercase tracking-widest text-slate-400 font-bold block mb-1">
+          <div className="absolute right-0 mt-2 w-64 bg-[#0a101d] border border-mx-border/80 rounded-2xl p-3.5 shadow-2xl space-y-2.5 backdrop-blur-md z-30">
+            <span className="text-[10px] font-mono uppercase tracking-widest text-mx-secondary font-bold block mb-1">
               GEOSPATIAL LAYERS
             </span>
 
             <button
               onClick={() => toggleMapLayer('observedSlicks')}
-              className="flex items-center justify-between w-full text-xs font-mono text-slate-200 hover:bg-slate-900/80 p-2 rounded-lg"
+              className="flex items-center justify-between w-full text-xs font-mono text-mx-text hover:bg-mx-bg/80 p-2 rounded-lg"
             >
               <span className="flex items-center gap-2">
                 <span className="w-2.5 h-2.5 rounded-full bg-red-500" />
                 OBSERVED Slicks
               </span>
-              {mapLayers.observedSlicks ? <Eye className="w-4 h-4 text-cyan-400" /> : <EyeOff className="w-4 h-4 text-slate-600" />}
+              {mapLayers.observedSlicks ? <Eye className="w-4 h-4 text-mx-primary" /> : <EyeOff className="w-4 h-4 text-slate-600" />}
             </button>
 
             <button
               onClick={() => toggleMapLayer('driftHindcast')}
-              className="flex items-center justify-between w-full text-xs font-mono text-slate-200 hover:bg-slate-900/80 p-2 rounded-lg"
+              className="flex items-center justify-between w-full text-xs font-mono text-mx-text hover:bg-mx-bg/80 p-2 rounded-lg"
             >
               <span className="flex items-center gap-2">
                 <span className="w-2.5 h-2.5 rounded-full bg-amber-500" />
                 SIMULATED Hindcast
               </span>
-              {mapLayers.driftHindcast ? <Eye className="w-4 h-4 text-cyan-400" /> : <EyeOff className="w-4 h-4 text-slate-600" />}
+              {mapLayers.driftHindcast ? <Eye className="w-4 h-4 text-mx-primary" /> : <EyeOff className="w-4 h-4 text-slate-600" />}
             </button>
 
             <button
               onClick={() => toggleMapLayer('inferredOrigin')}
-              className="flex items-center justify-between w-full text-xs font-mono text-slate-200 hover:bg-slate-900/80 p-2 rounded-lg"
+              className="flex items-center justify-between w-full text-xs font-mono text-mx-text hover:bg-mx-bg/80 p-2 rounded-lg"
             >
               <span className="flex items-center gap-2">
                 <span className="w-2.5 h-2.5 rounded-full bg-yellow-400" />
                 INFERRED Origin
               </span>
-              {mapLayers.inferredOrigin ? <Eye className="w-4 h-4 text-cyan-400" /> : <EyeOff className="w-4 h-4 text-slate-600" />}
+              {mapLayers.inferredOrigin ? <Eye className="w-4 h-4 text-mx-primary" /> : <EyeOff className="w-4 h-4 text-slate-600" />}
             </button>
 
             <button
               onClick={() => toggleMapLayer('aisTracks')}
-              className="flex items-center justify-between w-full text-xs font-mono text-slate-200 hover:bg-slate-900/80 p-2 rounded-lg"
+              className="flex items-center justify-between w-full text-xs font-mono text-mx-text hover:bg-mx-bg/80 p-2 rounded-lg"
             >
               <span className="flex items-center gap-2">
                 <span className="w-2.5 h-2.5 rounded-full bg-blue-400" />
                 TRACKED AIS Paths
               </span>
-              {mapLayers.aisTracks ? <Eye className="w-4 h-4 text-cyan-400" /> : <EyeOff className="w-4 h-4 text-slate-600" />}
+              {mapLayers.aisTracks ? <Eye className="w-4 h-4 text-mx-primary" /> : <EyeOff className="w-4 h-4 text-slate-600" />}
             </button>
 
             <button
               onClick={() => toggleMapLayer('candidateVessels')}
-              className="flex items-center justify-between w-full text-xs font-mono text-slate-200 hover:bg-slate-900/80 p-2 rounded-lg"
+              className="flex items-center justify-between w-full text-xs font-mono text-mx-text hover:bg-mx-bg/80 p-2 rounded-lg"
             >
               <span className="flex items-center gap-2">
-                <span className="w-2.5 h-2.5 rounded-full bg-cyan-400" />
+                <span className="w-2.5 h-2.5 rounded-full bg-mx-primary" />
                 CANDIDATE Vessels
               </span>
-              {mapLayers.candidateVessels ? <Eye className="w-4 h-4 text-cyan-400" /> : <EyeOff className="w-4 h-4 text-slate-600" />}
+              {mapLayers.candidateVessels ? <Eye className="w-4 h-4 text-mx-accent" /> : <EyeOff className="w-4 h-4 text-mx-muted" />}
             </button>
+
+            <button
+              type="button"
+              onClick={() => toggleMapLayer('nasaGibsOverlay')}
+              className="flex items-center justify-between w-full text-xs font-mono text-mx-text hover:bg-mx-bg/80 p-2 rounded-lg"
+            >
+              <span className="flex items-center gap-2">
+                <span className="w-2.5 h-2.5 rounded-full bg-emerald-500" />
+                NASA GIBS context (not SAR)
+              </span>
+              {mapLayers.nasaGibsOverlay ? <Eye className="w-4 h-4 text-mx-primary" /> : <EyeOff className="w-4 h-4 text-mx-muted" />}
+            </button>
+
+            <div className="pt-2 border-t border-mx-border space-y-2">
+              <span className="text-[9px] font-mono uppercase text-mx-muted block">SAR acquisition raster</span>
+              {sarOverlayAvailable ? (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => toggleMapLayer('sarRasterOverlay')}
+                    className="flex items-center justify-between w-full text-xs font-mono text-mx-text hover:bg-mx-bg/80 p-2 rounded-lg"
+                  >
+                    <span>Overlay visibility</span>
+                    {mapLayers.sarRasterOverlay ? (
+                      <Eye className="w-4 h-4 text-mx-accent" />
+                    ) : (
+                      <EyeOff className="w-4 h-4 text-mx-muted" />
+                    )}
+                  </button>
+                  <div className="px-2">
+                    <label className="text-[10px] text-mx-muted flex justify-between">
+                      <span>Opacity</span>
+                      <span>{Math.round(sarOverlayOpacity * 100)}%</span>
+                    </label>
+                    <input
+                      type="range"
+                      min={0}
+                      max={1}
+                      step={0.05}
+                      value={sarOverlayOpacity}
+                      onChange={(e) => setSarOverlayOpacity(parseFloat(e.target.value))}
+                      className="w-full accent-mx-accent"
+                    />
+                  </div>
+                  <p className="text-[9px] text-mx-muted px-2">Not basemap — configured Sentinel/acquisition tiles only.</p>
+                </>
+              ) : (
+                <p className="text-[9px] text-mx-muted px-2">
+                  UNAVAILABLE — set VITE_SAR_TILE_URL_TEMPLATE in frontend/.env (see .env.example).
+                </p>
+              )}
+            </div>
           </div>
         )}
       </div>
 
       {/* Map Legend Overlay (Bottom Left) */}
-      <div className="absolute bottom-4 left-4 z-10 bg-[#060b14]/90 backdrop-blur-md border border-slate-800/80 p-3 rounded-xl shadow-xl font-mono text-[10px] space-y-1.5 hidden sm:block">
-        <span className="text-slate-500 uppercase tracking-widest font-bold block mb-1">
+      <div className="absolute bottom-4 left-4 z-10 bg-[#060b14]/90 backdrop-blur-md border border-mx-border/80 p-3 rounded-xl shadow-xl font-mono text-[10px] space-y-1.5 hidden sm:block">
+        <span className="text-mx-muted uppercase tracking-widest font-bold block mb-1">
           EVIDENTIARY DOMAINS
         </span>
         <div className="flex items-center gap-2">
           <span className="w-2.5 h-2.5 rounded-sm bg-red-500" />
-          <span className="text-slate-300">OBSERVED — SAR Oil Slick</span>
+          <span className="text-mx-text">OBSERVED — SAR Oil Slick</span>
         </div>
         <div className="flex items-center gap-2">
           <span className="w-2.5 h-0.5 bg-amber-400 border-b border-dashed" />
-          <span className="text-slate-300">SIMULATED — Drift Hindcast Vector</span>
+          <span className="text-mx-text">SIMULATED — Drift Hindcast Vector</span>
         </div>
         <div className="flex items-center gap-2">
           <span className="w-2.5 h-2.5 rounded-full border border-dashed border-yellow-400 bg-yellow-500/20" />
-          <span className="text-slate-300">INFERRED — Probable Discharge Origin</span>
+          <span className="text-mx-text">INFERRED — Probable Discharge Origin</span>
         </div>
         <div className="flex items-center gap-2">
           <span className="w-2.5 h-0.5 bg-blue-400" />
-          <span className="text-slate-300">TRACKED — AIS Vessel Trajectory</span>
+          <span className="text-mx-text">TRACKED — AIS Vessel Trajectory</span>
         </div>
         <div className="flex items-center gap-2">
-          <span className="w-2.5 h-2.5 rounded-full bg-cyan-400 border border-white" />
-          <span className="text-slate-300">CANDIDATE — Prioritized Vessel Marker</span>
+          <span className="w-2.5 h-2.5 rounded-full bg-mx-primary border border-white" />
+          <span className="text-mx-text">CANDIDATE — Prioritized Vessel Marker</span>
         </div>
       </div>
 
       {/* MapLibre DOM Container */}
-      <div ref={mapContainer} style={{ height, width: '100%' }} />
+      <div
+        ref={mapContainer}
+        style={{ height: variant === 'command' && height === '100%' ? '100%' : height, width: '100%', minHeight: variant === 'command' ? 280 : undefined }}
+        className={variant === 'command' ? 'absolute inset-0' : undefined}
+      />
     </div>
   );
 };

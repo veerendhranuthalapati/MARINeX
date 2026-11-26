@@ -466,6 +466,10 @@ def _case_incident_complete(db: Session) -> Dict[str, Any]:
         slicks = run_detection(scene_id=scene_id, method="MOCK",
                                incident_id=incident_id, db=db)
     slick = slicks[0]
+    if getattr(slick, "incident_id", None) != incident_id:
+        slick.incident_id = incident_id
+        db.commit()
+        db.refresh(slick)
 
     from app.api.v1.drift import run_drift_simulation
     from app.api.v1.attribution import run_vessel_attribution

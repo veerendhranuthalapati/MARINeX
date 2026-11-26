@@ -1,0 +1,5 @@
+# Local app, tests, and existing ML inference. Install into .venv.
+# Install the appropriate PyTorch CPU/CUDA wheel separately on a new machine.
+-r backend/requirements.txt
+-r ml/requirements.txt
+-r backend/requirements-earthdata.txt

@@ -257,6 +257,7 @@ export interface Incident {
   created_at?: string;
   updated_at?: string;
   slicks?: OilSlick[];
+  scenes?: SatelliteScene[];
 }
 
 export interface EvidenceRecord {

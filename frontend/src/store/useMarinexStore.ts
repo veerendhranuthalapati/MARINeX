@@ -1,5 +1,5 @@
 import { create } from 'zustand';
-import { VesselCandidate, OilSlick, DriftSimulation, AISPoint } from '../types';
+import { VesselCandidate } from '../types';
 
 export interface MapLayersState {
   observedSlicks: boolean;
@@ -8,53 +8,100 @@ export interface MapLayersState {
   aisTracks: boolean;
   candidateVessels: boolean;
   sarFootprint: boolean;
+  sarRasterOverlay: boolean;
   originHeatmap: boolean;
+  nasaGibsOverlay: boolean;
+}
+
+const BOOT_KEY = 'marinex_boot_v2';
+
+function readBootCompleted(): boolean {
+  if (typeof window === 'undefined') return true;
+  if (import.meta.env.VITE_SKIP_INTRO === 'true') return true;
+  return sessionStorage.getItem(BOOT_KEY) === '1';
 }
 
 export interface MarinexState {
-  // Navigation & Shell
+  bootCompleted: boolean;
+  completeBoot: () => void;
+
   sidebarCollapsed: boolean;
   toggleSidebar: () => void;
   setSidebarCollapsed: (collapsed: boolean) => void;
 
-  // Active Incident
+  selectedSlickId: string | null;
+  setSelectedSlickId: (id: string | null) => void;
+  mapFocusLngLat: [number, number] | null;
+  setMapFocusLngLat: (lngLat: [number, number] | null) => void;
+
+  sarOverlayOpacity: number;
+  setSarOverlayOpacity: (opacity: number) => void;
+
   activeIncidentId: string;
   incidentStatus: 'CRITICAL' | 'INVESTIGATING' | 'MONITORING' | 'RESOLVED';
   setIncidentStatus: (status: 'CRITICAL' | 'INVESTIGATING' | 'MONITORING' | 'RESOLVED') => void;
 
-  // Candidate Selection & Evidence Drawer
   selectedCandidateMmsi: number | null;
   activeDrawerCandidate: VesselCandidate | null;
   isEvidenceDrawerOpen: boolean;
   openEvidenceDrawer: (candidate: VesselCandidate) => void;
   closeEvidenceDrawer: () => void;
 
-  // Map Controls
   mapLayers: MapLayersState;
   toggleMapLayer: (layer: keyof MapLayersState) => void;
   setMapLayer: (layer: keyof MapLayersState, enabled: boolean) => void;
+  sarOverlayAvailable: boolean;
+  setSarOverlayAvailable: (v: boolean) => void;
 
-  // Timeline Scrubber
-  timelineHours: number; // 0.0 (T_obs) to 6.0 (T_release)
+  gibsLayerId: string;
+  gibsDate: string;
+  gibsOpacity: number;
+  setGibsLayerId: (id: string) => void;
+  setGibsDate: (d: string) => void;
+  setGibsOpacity: (o: number) => void;
+
+  timelineHours: number;
   isTimelinePlaying: boolean;
   setTimelineHours: (hours: number) => void;
   toggleTimelinePlay: () => void;
 
-  // Notification / Pipeline toast
   pipelineNotice: string | null;
   setPipelineNotice: (notice: string | null) => void;
 }
 
 export const useMarinexStore = create<MarinexState>((set) => ({
+  bootCompleted: readBootCompleted(),
+  completeBoot: () => {
+    if (typeof window !== 'undefined') sessionStorage.setItem(BOOT_KEY, '1');
+    set({ bootCompleted: true });
+  },
+
   sidebarCollapsed: false,
   toggleSidebar: () => set((s) => ({ sidebarCollapsed: !s.sidebarCollapsed })),
   setSidebarCollapsed: (collapsed) => set({ sidebarCollapsed: collapsed }),
+
+  selectedSlickId: null,
+  setSelectedSlickId: (id) => set({ selectedSlickId: id }),
+  mapFocusLngLat: null,
+  setMapFocusLngLat: (lngLat) => set({ mapFocusLngLat: lngLat }),
+
+  sarOverlayOpacity: 0.55,
+  setSarOverlayOpacity: (opacity) => set({ sarOverlayOpacity: Math.min(1, Math.max(0, opacity)) }),
+  sarOverlayAvailable: false,
+  setSarOverlayAvailable: (v) => set({ sarOverlayAvailable: v }),
+
+  gibsLayerId: 'MODIS_Terra_CorrectedReflectance_TrueColor',
+  gibsDate: '2024-01-15',
+  gibsOpacity: 0.55,
+  setGibsLayerId: (id) => set({ gibsLayerId: id }),
+  setGibsDate: (d) => set({ gibsDate: d }),
+  setGibsOpacity: (o) => set({ gibsOpacity: Math.min(1, Math.max(0, o)) }),
 
   activeIncidentId: 'INC-2026-ARABIAN-SEA-001',
   incidentStatus: 'CRITICAL',
   setIncidentStatus: (status) => set({ incidentStatus: status }),
 
-  selectedCandidateMmsi: 538009876, // Default Pacific Crown
+  selectedCandidateMmsi: null,
   activeDrawerCandidate: null,
   isEvidenceDrawerOpen: false,
   openEvidenceDrawer: (candidate) =>
@@ -72,7 +119,9 @@ export const useMarinexStore = create<MarinexState>((set) => ({
     aisTracks: true,
     candidateVessels: true,
     sarFootprint: true,
+    sarRasterOverlay: false,
     originHeatmap: true,
+    nasaGibsOverlay: false,
   },
   toggleMapLayer: (layer) =>
     set((s) => ({

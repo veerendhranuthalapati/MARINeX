@@ -198,11 +198,28 @@ class RealS1Dataset(Dataset):
         positive_fraction: float = 0.0,
         cache_max: int = 64,
         cache_dir: Optional[Path] = None,
+        hard_negative_fraction: float = 0.0,
+        hard_negative_origins: Optional[Dict[str, List[Tuple[int, int]]]] = None,
+        brightness_db: float = 0.0,
     ):
+        self.brightness_db = float(brightness_db)
+        if not np.isfinite(self.brightness_db) or not 0 <= self.brightness_db <= 3:
+            raise ValueError("brightness_db must be finite and between 0 and 3")
+        if self.brightness_db and (not augment or set(splits) != {"TRAIN"}):
+            raise ValueError("brightness augmentation is TRAIN-only and requires augment=True")
+        # Separate stream preserves the original crop/geometric augmentation sequence.
+        self.brightness_rng = np.random.RandomState(seed + 104729)
         self.tile = tile
         self.augment = augment
         self.crops_per_image = max(1, crops_per_image)
         self.positive_fraction = float(positive_fraction)
+        # A2 (additive): for images listed in ``hard_negative_origins`` (TRAIN
+        # look-alikes, see ml/data/real/hard_negatives.py), draw the crop from
+        # one of their dark windows with this probability, else uniformly.
+        # With fraction 0 (default) no extra RNG call is made, so crops are
+        # identical to the original sampler.
+        self.hard_negative_fraction = float(hard_negative_fraction)
+        self.hard_negative_origins = dict(hard_negative_origins or {})
         self.rng = np.random.RandomState(seed)
         self.split_map = split_map or {}
         self.cache_max = cache_max
@@ -336,19 +353,31 @@ class RealS1Dataset(Dataset):
         self._ensure_positive_origins(item, mask)
         h, w = img.shape[:2]
         y, x = 0, 0
+        draw = "full_image"
         if h > self.tile or w > self.tile:
+            hn = (self.hard_negative_origins.get(item["sample_id"])
+                  if self.hard_negative_fraction > 0.0 else None)
             if (self.positive_fraction > 0.0 and item["pos_origins"]
                     and self.rng.rand() < self.positive_fraction):
                 y, x = item["pos_origins"][
                     int(self.rng.randint(len(item["pos_origins"])))]
+                draw = "positive_window"
+            elif hn and self.rng.rand() < self.hard_negative_fraction:
+                y, x = hn[int(self.rng.randint(len(hn)))]
+                y = min(max(0, int(y)), max(0, h - self.tile))
+                x = min(max(0, int(x)), max(0, w - self.tile))
+                draw = "hard_negative"
             else:
                 y = int(self.rng.randint(0, max(1, h - self.tile + 1)))
                 x = int(self.rng.randint(0, max(1, w - self.tile + 1)))
+                draw = "uniform"
         tile_img = img[y:y + self.tile, x:x + self.tile]
         tile_mask = mask[y:y + self.tile, x:x + self.tile]
         if self.augment:
             tile_img, tile_mask = self._augment(tile_img, tile_mask)
-        return self._to_tensors(tile_img, tile_mask, item)
+        img_t, mask_t, meta = self._to_tensors(tile_img, tile_mask, item)
+        meta["draw"] = draw
+        return img_t, mask_t, meta
 
     def _augment(self, img: np.ndarray, mask: np.ndarray) -> Tuple[np.ndarray, np.ndarray]:
         if self.rng.rand() < 0.5:
@@ -358,6 +387,10 @@ class RealS1Dataset(Dataset):
         k = int(self.rng.randint(0, 4))
         if k:
             img, mask = np.rot90(img, k), np.rot90(mask, k)
+        if self.brightness_db:
+            # Same offset in both channels preserves their difference. New array:
+            # never modify the cached raster or target. Clipping occurs in _to_tensors.
+            img = img + np.float32(self.brightness_rng.uniform(-self.brightness_db, self.brightness_db))
         return np.ascontiguousarray(img), np.ascontiguousarray(mask)
 
     def _to_tensors(self, tile_img: np.ndarray, tile_mask: np.ndarray,

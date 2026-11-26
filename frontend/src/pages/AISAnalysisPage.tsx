@@ -23,6 +23,8 @@ import {
   Tooltip as RechartsTooltip,
   CartesianGrid,
 } from 'recharts';
+import { PageShell } from '../components/ui/PageShell';
+import { MX_CHART } from '../components/ui/rechartsTheme';
 
 export const AISAnalysisPage: React.FC = () => {
   const [searchParams] = useSearchParams();
@@ -82,30 +84,22 @@ export const AISAnalysisPage: React.FC = () => {
   );
 
   return (
-    <div className="space-y-6">
-      {/* Header */}
-      <div>
-        <h1 className="text-xl font-extrabold text-white tracking-tight flex items-center gap-2">
-          <Radio className="w-6 h-6 text-cyan-400" />
-          AIS Vessel Telemetry & Kinematics Analysis
-        </h1>
-        <p className="text-xs text-slate-400 mt-1">
-          Inspect vessel tracks, speed-over-ground anomalies, sudden course changes, and closest points of approach (CPA) to estimated spill coordinates.
-        </p>
-      </div>
-
-      {/* Grid: Vessel List vs Trajectory & Kinematics */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+    <PageShell
+      kicker="Intelligence"
+      title="AIS Vessel Telemetry & Kinematics"
+      subtitle="Inspect vessel tracks, speed-over-ground anomalies, course changes, and CPA to spill coordinates."
+    >
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
         {/* Vessel List (4 cols) */}
         <div className="lg:col-span-4 space-y-3">
           <div className="relative">
-            <Search className="w-4 h-4 absolute left-3 top-2.5 text-slate-500" />
+            <Search className="w-4 h-4 absolute left-3 top-2.5 text-mx-muted" />
             <input
               type="text"
               placeholder="Search vessel name, MMSI..."
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
-              className="w-full pl-9 pr-3 py-1.5 bg-slate-900 border border-slate-700 rounded-lg text-xs text-slate-200 placeholder-slate-500 focus:outline-none focus:border-cyan-500 font-mono"
+              className="mx-input pl-9"
             />
           </div>
 
@@ -118,18 +112,18 @@ export const AISAnalysisPage: React.FC = () => {
                   onClick={() => selectVessel(v)}
                   className={`p-3 rounded-xl border transition-all cursor-pointer ${
                     isSelected
-                      ? 'bg-slate-900 border-cyan-500/80 shadow-md shadow-cyan-950/40'
-                      : 'bg-[#0e1a2c]/80 border-slate-800 hover:border-slate-700'
+                      ? 'bg-mx-activeNav border-mx-borderActive shadow-[0_0_20px_rgba(22,119,255,0.12)]'
+                      : 'bg-mx-panel border-mx-border hover:border-mx-borderActive'
                   }`}
                 >
                   <div className="flex items-center justify-between">
                     <div className="flex items-center gap-2.5">
-                      <div className="p-2 rounded-lg bg-slate-950 border border-slate-800 text-cyan-400">
+                      <div className="p-2 rounded-lg bg-mx-bg border border-mx-border text-cyan-400">
                         <Ship className="w-4 h-4" />
                       </div>
                       <div>
-                        <h4 className="font-bold text-xs text-white">{v.vessel_name}</h4>
-                        <div className="text-[10px] text-slate-400 font-mono">
+                        <h4 className="font-bold text-xs text-mx-text">{v.vessel_name}</h4>
+                        <div className="text-[10px] text-mx-secondary font-mono">
                           MMSI: {v.mmsi} • Flag: {v.flag}
                         </div>
                       </div>
@@ -149,10 +143,10 @@ export const AISAnalysisPage: React.FC = () => {
           {selectedVessel ? (
             <>
               {/* Vessel Telemetry Header Card */}
-              <div className="bg-[#0e1a2c]/90 border border-slate-800 rounded-xl p-4 shadow-lg flex flex-wrap items-center justify-between gap-4">
+              <div className="mx-card flex flex-wrap items-center justify-between gap-4 !p-4">
                 <div>
                   <div className="flex items-center gap-2">
-                    <h2 className="text-base font-extrabold text-white">
+                    <h2 className="text-base font-extrabold text-mx-text">
                       {selectedVessel.vessel_name}
                     </h2>
                     <Badge variant="primary" size="sm">
@@ -162,7 +156,7 @@ export const AISAnalysisPage: React.FC = () => {
                       IMO: {selectedVessel.imo || 'N/A'}
                     </Badge>
                   </div>
-                  <div className="flex items-center gap-3 text-xs text-slate-400 font-mono mt-1">
+                  <div className="flex items-center gap-3 text-xs text-mx-secondary font-mono mt-1">
                     <span>Type: {selectedVessel.vessel_type}</span>
                     <span>•</span>
                     <span>Flag: {selectedVessel.flag}</span>
@@ -173,43 +167,36 @@ export const AISAnalysisPage: React.FC = () => {
 
                 <div className="flex items-center gap-3">
                   <div className="text-right font-mono text-xs">
-                    <div className="text-slate-400">Recorded Pings</div>
-                    <div className="text-white font-bold">{trajectory.length} AIS positions</div>
+                    <div className="text-mx-secondary">Recorded Pings</div>
+                    <div className="text-mx-text font-bold">{trajectory.length} AIS positions</div>
                   </div>
                 </div>
               </div>
 
               {/* SOG Speed-Over-Ground Chart */}
-              <div className="bg-[#0e1a2c]/90 border border-slate-800 rounded-xl p-4 shadow-lg space-y-2">
+              <div className="mx-card !p-4 space-y-3">
                 <div className="flex items-center justify-between">
-                  <h3 className="text-xs font-bold uppercase tracking-wider text-slate-300 flex items-center gap-2">
+                  <h3 className="text-xs font-bold uppercase tracking-wider text-mx-text flex items-center gap-2">
                     <Activity className="w-4 h-4 text-cyan-400" />
                     Speed Over Ground (SOG) Kinematics Profile
                   </h3>
-                  <span className="text-[10px] font-mono text-slate-500">Knots vs Time</span>
+                  <span className="text-[10px] font-mono text-mx-muted">Knots vs Time</span>
                 </div>
 
-                <div className="h-52 w-full">
+                <div className="h-[260px] w-full min-h-[200px]">
                   <ResponsiveContainer width="100%" height="100%">
-                    <LineChart data={chartData}>
-                      <CartesianGrid strokeDasharray="3 3" stroke="#1e293b" />
-                      <XAxis dataKey="time" stroke="#64748b" fontSize={10} />
-                      <YAxis stroke="#64748b" fontSize={10} domain={['auto', 'auto']} unit=" kts" />
-                      <RechartsTooltip
-                        contentStyle={{
-                          backgroundColor: '#0e1a2c',
-                          borderColor: '#334155',
-                          borderRadius: '8px',
-                          fontSize: '11px',
-                        }}
-                      />
+                    <LineChart data={chartData} margin={MX_CHART.margin}>
+                      <CartesianGrid strokeDasharray="3 3" stroke={MX_CHART.gridStroke} />
+                      <XAxis dataKey="time" stroke={MX_CHART.axisStroke} tick={MX_CHART.tick} />
+                      <YAxis stroke={MX_CHART.axisStroke} tick={MX_CHART.tick} domain={['auto', 'auto']} unit=" kts" />
+                      <RechartsTooltip contentStyle={MX_CHART.tooltip.contentStyle} labelStyle={MX_CHART.tooltip.labelStyle} />
                       <Line
                         type="monotone"
                         dataKey="sog"
-                        stroke="#06b6d4"
-                        strokeWidth={2.5}
-                        dot={{ fill: '#06b6d4', r: 3 }}
-                        activeDot={{ r: 5 }}
+                        stroke={MX_CHART.line.stroke}
+                        strokeWidth={MX_CHART.line.strokeWidth}
+                        dot={false}
+                        activeDot={{ r: 4, fill: '#35D5F5' }}
                         name="Speed (kts)"
                       />
                     </LineChart>
@@ -218,14 +205,14 @@ export const AISAnalysisPage: React.FC = () => {
               </div>
 
               {/* Waypoint Telemetry Log Table */}
-              <div className="bg-[#0e1a2c]/90 border border-slate-800 rounded-xl overflow-hidden shadow-lg">
-                <div className="px-4 py-2.5 bg-slate-900/90 text-xs font-bold uppercase tracking-wider text-slate-300 font-mono flex items-center justify-between">
+              <div className="mx-panel overflow-hidden">
+                <div className="px-4 py-2.5 bg-mx-bg/90 text-xs font-bold uppercase tracking-wider text-mx-text font-mono flex items-center justify-between">
                   <span>Chronological Waypoint Log</span>
-                  <span className="text-[10px] text-slate-500 font-normal">Latest First</span>
+                  <span className="text-[10px] text-mx-muted font-normal">Latest First</span>
                 </div>
                 <div className="max-h-48 overflow-y-auto">
                   <table className="w-full text-left text-xs font-mono">
-                    <thead className="bg-slate-950/60 text-slate-400 text-[10px] uppercase border-b border-slate-800">
+                    <thead className="bg-mx-bg/60 text-mx-secondary text-[10px] uppercase border-b border-mx-border">
                       <tr>
                         <th className="p-2.5">Timestamp (UTC)</th>
                         <th className="p-2.5">Coordinates</th>
@@ -233,10 +220,10 @@ export const AISAnalysisPage: React.FC = () => {
                         <th className="p-2.5">Course (COG)</th>
                       </tr>
                     </thead>
-                    <tbody className="divide-y divide-slate-800/60 text-slate-200">
+                    <tbody className="divide-y divide-mx-border text-mx-text">
                       {trajectory.map((pt, idx) => (
-                        <tr key={idx} className="hover:bg-slate-800/40">
-                          <td className="p-2.5 text-slate-400">
+                        <tr key={idx} className="hover:bg-mx-elevated/40">
+                          <td className="p-2.5 text-mx-secondary">
                             {new Date(pt.timestamp).toUTCString().slice(5, 22)}
                           </td>
                           <td className="p-2.5">
@@ -245,7 +232,7 @@ export const AISAnalysisPage: React.FC = () => {
                           <td className="p-2.5 font-bold text-cyan-400">
                             {pt.speed_over_ground_knots} kts
                           </td>
-                          <td className="p-2.5 text-slate-300">
+                          <td className="p-2.5 text-mx-text">
                             {pt.course_over_ground_deg}°
                           </td>
                         </tr>
@@ -256,12 +243,12 @@ export const AISAnalysisPage: React.FC = () => {
               </div>
             </>
           ) : (
-            <div className="p-8 text-center text-xs text-slate-500 bg-[#0e1a2c]/80 rounded-xl border border-slate-800">
+            <div className="mx-card p-8 text-center text-xs text-mx-muted">
               Select a vessel to inspect trajectory kinematics.
             </div>
           )}
         </div>
       </div>
-    </div>
+    </PageShell>
   );
 };

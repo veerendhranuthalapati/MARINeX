@@ -81,3 +81,13 @@ def test_demo_case_incident_complete(client):
 def test_demo_case_unknown(client):
     r = client.post("/api/v1/demo/cases/bogus_case")
     assert r.status_code == 404
+
+
+def test_ml_real_s1_track(client):
+    r = client.get("/api/v1/ml/real-s1-track")
+    assert r.status_code == 200
+    data = r.json()
+    assert data["dataset"] == "REAL_S1_V1"
+    assert data["production_note"]["real_s1_in_production_api"] is False
+    assert len(data["experiments"]) >= 2
+    assert "incident_complete" in data["demo_cases_available"]

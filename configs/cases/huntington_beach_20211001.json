@@ -1,0 +1,26 @@
+﻿{
+  "case_id": "huntington_beach_20211001",
+  "status": "CANDIDATE_NOT_YET_DATA_COMPLETE",
+  "purpose": "Detection/drift reconstruction and negative control for naive vessel-discharge attribution",
+  "source_type": "pipeline",
+  "proposed_window_utc": ["2021-10-01T00:00:00Z", "2021-10-04T00:00:00Z"],
+  "window_is_search_bound_not_measured_release_time": true,
+  "sources": {
+    "incident": "https://incidentnews.noaa.gov/incident/10361",
+    "investigation": "https://www.ntsb.gov/investigations/pages/DCA22FM001.aspx",
+    "ais_catalog": "https://noaaocm.blob.core.windows.net/ais/csv2/csv2021/index.html",
+    "surface_currents": "https://sccoos.org/high-frequency-radar/",
+    "wind_catalog": "https://www.ndbc.noaa.gov/histsearch.php"
+  },
+  "satellite_product_id": null,
+  "satellite_acquisition_time_utc": null,
+  "forcing_coverage_verified": false,
+  "ais_local_subset_verified": false,
+  "downloads_performed": false,
+  "limitations": [
+    "Published incident evidence mentions Sentinel-1; exact product and UTC acquisition must be verified in a satellite catalog.",
+    "Historical AIS catalog exists; incident-window records and spatial completeness not yet checked.",
+    "Wind/current catalog discovery is not confirmation of usable incident-time forcing.",
+    "Pipeline release cannot validate direct vessel-discharge attribution; nearby vessels are not automatically responsible."
+  ]
+}

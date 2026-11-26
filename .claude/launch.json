@@ -1,0 +1,11 @@
+{
+  "version": "0.0.1",
+  "configurations": [
+    {
+      "name": "real-s1-dashboard",
+      "runtimeExecutable": ".venv312\\Scripts\\python.exe",
+      "runtimeArgs": ["scripts\\real_s1_dashboard.py", "--port", "8765"],
+      "port": 8765
+    }
+  ]
+}

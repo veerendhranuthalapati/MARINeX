@@ -1,0 +1,32 @@
+# REAL_S1_V2 — staging spec only (NOT a published training dataset).
+dataset_id: REAL_S1_V2_STAGING
+version: "0.1.0-pilot"
+status: STAGING_NOT_FOR_TRAINING
+
+parent_datasets:
+  - REAL_S1_V1          # immutable; 3020-scene manifest, locked Part III
+  - GlobalOSD-SAR       # doi:10.5281/zenodo.15286918 — audit when present on disk
+  - Refined_Deep_SAR_SOS  # doi:10.5281/zenodo.15298010 — audit when present on disk
+
+storage:
+  root_env: MARINEX_DATA_ROOT
+  staging_root: staging/real_s1_v2
+  asf_granules: staging/real_s1_v2/asf/granules
+  hyp3_products: staging/real_s1_v2/hyp3/products
+  oscar_subsets: staging/real_s1_v2/oscar/subsets
+  registry_csv: staging/real_s1_v2/registry/samples.csv
+  reports_dir: staging/real_s1_v2/reports
+
+gates_before_training_publish:
+  - images_validated
+  - labels_validated_or_excluded
+  - preprocessing_documented
+  - duplicates_resolved
+  - leakage_audit_pass
+  - independent_val_reserved
+  - hyp3_adapter_verified_if_used
+
+label_provenance:
+  human_verified: required_for_supervised_masks
+  asf_catalog_only: UNLABELED — annotation_queue only
+  pseudo_gt: forbidden

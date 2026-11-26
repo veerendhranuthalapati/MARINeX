@@ -1,0 +1,14 @@
+# Phase 0.17 Experiment D — small-slick aware sampling
+status: PROPOSED_NOT_EXECUTED
+experiment_id: CANTARELL_V3_SMALL_SLICK_SAMPLER_V1
+init_checkpoint: experiments/ml_v3/cantarell_sos_finetune_v0/checkpoints/checkpoint_best.pt
+output_dir: experiments/ml_v3/cantarell_small_slick_sampler_v1
+status: LAUNCHER_READY
+sampler:
+  fg_boost: 5.0
+  small_slick_tile_boost_extra: 2.0
+  condition: train tile gt_fg_fraction < 0.005
+  cap_per_scene: 1.0
+risk: overfitting repeated thin patches
+benefit: more gradient on underrepresented thin slicks
+metrics: track recall on val tag small_slick subset

@@ -387,22 +387,71 @@ def test_thermal_guard_pauses_until_cool_and_restores_stage():
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
 
+    # 2026-11-06: the opt-in guard (could be disabled, "continued anyway" after
+    # max wait) was replaced by the mandatory configs/gpu_safety.yaml watcher.
+    import argparse
+    import pytest
     tel = mod.TelemetryState("t")
     logs = []
-    assert mod.make_thermal_guard(tel, logs.append, 0, 80) is None   # off
-    assert mod.make_thermal_guard(None, logs.append, 88, 80) is None
-    guard = mod.make_thermal_guard(tel, logs.append, 88, 80, max_wait_s=30)
+    ns = argparse.Namespace(thermal_pause_c=None, thermal_resume_c=None, thermal_emergency_c=None)
+    assert mod.make_safety_watcher(ns, tel, logs.append, "cpu") is None   # no GPU work
+    from dataclasses import replace
+
+    import ml.utils.gpu_safety as _gs
+
+    _orig_lp = _gs.load_policy
+    _gs.load_policy = lambda *a, **k: replace(_orig_lp(*a, **k), resume_stable_s=0.0)
+    pol = _gs.load_policy()
+    temps = iter([70.0, pol.pause_c + 1, pol.pause_c, pol.resume_c])
+    guard = mod.make_safety_watcher(ns, tel, logs.append, "cuda",
+                                    _reader=lambda: next(temps), _sleep=lambda s: None)
     tel.set_stage("forward")
-    tel.gpu_temp = 70.0
-    guard()                                    # cool: returns immediately
-    assert guard.stats["pauses"] == 0
-    tel.gpu_temp = 90.0
-    real_sleep = mod.time.sleep
-    mod.time.sleep = lambda s: setattr(tel, "gpu_temp", 79.0)  # cools during pause
-    try:
-        guard()
-    finally:
-        mod.time.sleep = real_sleep
-    assert guard.stats["pauses"] == 1
+    guard.check()                                   # cool: returns immediately
+    assert guard.pauses == 0
+    guard.check()                                   # hot: waits until resume_c
+    assert guard.pauses == 1
     assert tel.stage == "forward"
     assert any("[thermal] pause #1" in m for m in logs)
+    with pytest.raises(ValueError):                 # cannot be loosened / disabled
+        mod.make_safety_watcher(argparse.Namespace(thermal_pause_c=95, thermal_resume_c=None,
+                                                   thermal_emergency_c=None), tel, logs.append, "cuda",
+                                _reader=lambda: 50.0)
+    with pytest.raises(mod.ThermalEmergency):
+        hot = iter([pol.emergency_stop_c])
+        mod.make_safety_watcher(ns, tel, logs.append, "cuda", _reader=lambda: next(hot),
+                                _sleep=lambda s: None).check()
+
+
+def test_round1_metric_helpers_match_reference_definitions():
+    import numpy as np
+    from ml.evaluation.metrics import (compute_pixel_metrics, confusion_counts,
+                                       expected_calibration_error, object_match_counts,
+                                       object_metrics_from_counts, pixel_metrics_from_counts,
+                                       reliability_bins)
+    rng = np.random.RandomState(0)
+    t = (rng.rand(64, 64) < 0.1).astype(np.uint8)
+    p = (rng.rand(64, 64) < 0.2).astype(np.uint8)
+    c = confusion_counts(t, p)
+    ref = compute_pixel_metrics(t, p)
+    got = pixel_metrics_from_counts(c["tp"], c["fp"], c["fn"], c["tn"])
+    for k in ("iou", "dice", "precision", "recall", "false_positive_rate", "tp_pixels", "fp_pixels"):
+        assert abs(got[k] - ref[k]) < 1e-12, k
+
+    gt = np.zeros((40, 40), bool)
+    gt[2:6, 2:6] = True          # object A (detected)
+    gt[30:34, 30:34] = True      # object B (missed)
+    pred = np.zeros((40, 40), bool)
+    pred[4:8, 4:8] = True        # overlaps A
+    pred[15:17, 15:17] = True    # 4-px false alarm
+    pred[20:30, 0:10] = True     # 100-px false alarm
+    oc = object_match_counts(gt, pred, min_area=1)
+    assert (oc["gt_objects"], oc["gt_detected"], oc["pred_objects"], oc["pred_false"]) == (2, 1, 3, 2)
+    oc2 = object_match_counts(gt, pred, min_area=10)  # drops the 4-px blob
+    assert (oc2["pred_objects"], oc2["pred_false"]) == (2, 1)
+    om = object_metrics_from_counts(oc["gt_objects"], oc["gt_detected"], oc["pred_objects"], oc["pred_matched"])
+    assert abs(om["object_recall"] - 0.5) < 1e-9 and abs(om["object_precision"] - 1 / 3) < 1e-9
+
+    probs = np.array([0.05, 0.05, 0.95, 0.95])
+    truth = np.array([0, 0, 1, 1])
+    assert expected_calibration_error(reliability_bins(truth, probs, 10)) < 0.051
+    assert expected_calibration_error(reliability_bins(1 - truth, probs, 10)) > 0.9

@@ -14,7 +14,10 @@ import type {
   EvidenceRecord,
 } from '../types';
 
-const API_BASE_URL = import.meta.env.VITE_API_URL || 'http://localhost:8000/api/v1';
+/**
+ * Same-origin in development and production; both Vite and nginx proxy /api.
+ */
+const API_BASE_URL = import.meta.env.VITE_API_URL || '/api/v1';
 
 const api = axios.create({
   baseURL: API_BASE_URL,
@@ -160,6 +163,18 @@ const mapAISPoints = (points: BackendAISPoint[], mmsi: number): AISPoint[] =>
     course_over_ground_deg: p.course,
   }));
 
+/** Map UI architecture ids to backend DetectionService method strings. */
+export function mapUiDetectorToBackendMethod(detectorName: string): string {
+  const key = detectorName.toLowerCase();
+  if (key === 'classical' || key === 'classical_baseline') return 'CLASSICAL_BASELINE';
+  if (key === 'mock' || key === 'mock_dl') return 'MOCK';
+  // unet / unetpp / segformer and aliases use the validated production checkpoint path
+  if (['unet', 'unetpp', 'segformer', 'production_ml'].includes(key)) return 'PRODUCTION_ML';
+  const upper = detectorName.toUpperCase();
+  if (upper === 'PRODUCTION_ML' || upper === 'CLASSICAL_BASELINE' || upper === 'MOCK') return upper;
+  return 'PRODUCTION_ML';
+}
+
 // ---------------------------------------------------------------------------
 
 export const MarineXApi = {
@@ -183,13 +198,16 @@ export const MarineXApi = {
   // Detection
   runDetection: async (
     sceneId: string,
-    detectorName: string = 'mock_dl',
-    confidenceThreshold: number = 0.70
+    detectorName: string = 'unet',
+    confidenceThreshold: number = 0.70,
+    incidentId?: string
   ): Promise<DetectionRunResult> => {
+    const method = mapUiDetectorToBackendMethod(detectorName);
     const res = await api.post(`/detection/run/${sceneId}`, null, {
       params: {
-        method: detectorName.toUpperCase(),
+        method,
         confidence_threshold: confidenceThreshold,
+        ...(incidentId ? { incident_id: incidentId } : {}),
       },
     });
     const slicks: OilSlick[] = res.data.map(mapSlick);
@@ -385,6 +403,8 @@ export const MarineXApi = {
   // ML Intelligence
   getMlCard: async (): Promise<any> => (await api.get('/ml/card')).data,
   getMlValidation: async (): Promise<any> => (await api.get('/ml/validation')).data,
+  getRealS1Track: async (): Promise<any> => (await api.get('/ml/real-s1-track')).data,
+  getSosVvTrack: async (): Promise<any> => (await api.get('/ml/sos-vv-track')).data,
 
   // Explainability
   getExplainabilityValidation: async (): Promise<any> => (await api.get('/explainability/validation')).data,
@@ -394,6 +414,139 @@ export const MarineXApi = {
 
   // Incident Detail (for Evidence Graph)
   getIncidentDetail: async (incidentId: string): Promise<any> => (await api.get(`/incidents/${incidentId}`)).data,
+
+  // NASA Earthdata / ASF
+  getEarthdataSources: async (): Promise<any> => (await api.get('/earthdata/sources')).data,
+  getEarthdataAuthStatus: async (): Promise<any> => (await api.get('/earthdata/auth/status')).data,
+  getResearchLinks: async (): Promise<any> => (await api.get('/earthdata/research/links')).data,
+  asfSearch: async (params: {
+    west: number;
+    south: number;
+    east: number;
+    north: number;
+    start: string;
+    end: string;
+  }) =>
+    (
+      await api.post('/earthdata/asf/search', {
+        bbox: { west: params.west, south: params.south, east: params.east, north: params.north },
+        start: params.start,
+        end: params.end,
+      })
+    ).data,
+  asfVertexUrl: async (params: {
+    west: number;
+    south: number;
+    east: number;
+    north: number;
+    start: string;
+    end: string;
+  }) =>
+    (
+      await api.get('/earthdata/asf/vertex-url', {
+        params,
+      })
+    ).data,
+  asfQueueDownload: async (granuleName: string, incidentId?: string) =>
+    (await api.post('/earthdata/asf/downloads', { granule_name: granuleName, incident_id: incidentId })).data,
+  getHyp3Status: async (): Promise<any> => (await api.get('/earthdata/hyp3/status')).data,
+  submitHyp3Rtc: async (granuleName: string, incidentId?: string) =>
+    (await api.post('/earthdata/hyp3/jobs/rtc', { granule_name: granuleName, incident_id: incidentId })).data,
+  fetchOscarPoint: async (body: { latitude: number; longitude: number; timestamp: string; incident_id?: string }) =>
+    (await api.post('/earthdata/oscar/point', body)).data,
+  getGibsLayers: async (): Promise<any[]> => (await api.get('/earthdata/gibs/layers')).data,
+  getHyp3Compatibility: async (): Promise<any> => (await api.get('/earthdata/compatibility/hyp3')).data,
+
+  getSosVvExperimentalInfo: async (): Promise<SosVvModelInfo> => {
+    const res = await api.get('/ml/sos-vv/experimental/info');
+    return res.data;
+  },
+
+  runSosVvExperimentalInfer: async (
+    file: File,
+    threshold: number = 0.5,
+    includeVisualization = true,
+    forceCpu = false
+  ): Promise<SosVvInferenceResult> => {
+    const form = new FormData();
+    form.append('file', file);
+    const res = await api.post('/ml/sos-vv/experimental/infer', form, {
+      params: {
+        threshold,
+        include_visualization: includeVisualization,
+        force_cpu: forceCpu,
+      },
+      headers: { 'Content-Type': 'multipart/form-data' },
+      timeout: 120000,
+    });
+    return res.data;
+  },
+
+  getCantarellV3ExperimentalInfo: async (): Promise<CantarellV3ModelInfo> => {
+    const res = await api.get('/ml/cantarell-v3/experimental/info');
+    return res.data;
+  },
+
+  runCantarellV3ExperimentalInfer: async (
+    file: File,
+    threshold: number = 0.5,
+    includeVisualization = true,
+    forceCpu = true
+  ): Promise<CantarellV3InferenceResult> => {
+    const form = new FormData();
+    form.append('file', file);
+    const res = await api.post('/ml/cantarell-v3/experimental/infer', form, {
+      params: {
+        threshold,
+        include_visualization: includeVisualization,
+        force_cpu: forceCpu,
+      },
+      headers: { 'Content-Type': 'multipart/form-data' },
+      timeout: 300000,
+    });
+    return res.data;
+  },
 };
+
+export interface SosVvModelInfo {
+  model_id: string;
+  model_version: string;
+  experimental: boolean;
+  status: string;
+  checkpoint_sha256?: string;
+  input_requirements?: Record<string, unknown>;
+  preprocessing?: Record<string, unknown>;
+  provenance?: {
+    val_metrics_epoch_3?: Record<string, number>;
+    recommended_threshold?: number;
+  };
+  error?: string;
+}
+
+export interface SosVvInferenceResult {
+  model_id: string;
+  model_version: string;
+  experimental: boolean;
+  status: string;
+  threshold: number;
+  processing_duration_ms: number;
+  output_shape: number[];
+  disclaimer: string;
+  segmentation: {
+    foreground_pixel_fraction: number;
+    probability_min: number;
+    probability_max: number;
+    probability_mean: number;
+  };
+  visualization?: {
+    original_png_base64?: string;
+    binary_mask_png_base64?: string;
+    probability_heatmap_png_base64?: string;
+    overlay_png_base64?: string;
+  };
+}
+
+export type CantarellV3ModelInfo = SosVvModelInfo;
+export type CantarellV3InferenceResult = SosVvInferenceResult;
 
 export default api;

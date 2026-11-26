@@ -16,6 +16,9 @@ from app.api.v1.evidence import router as evidence_router
 from app.api.v1.jobs import router as jobs_router
 from app.api.v1.explainability import router as explainability_router
 from app.api.v1.ml import router as ml_router
+from app.api.v1.earthdata import router as earthdata_router
+from app.api.v1.sos_vv_inference import router as sos_vv_inference_router
+from app.api.v1.cantarell_v3_inference import router as cantarell_v3_inference_router
 
 api_v1_router = APIRouter()
 
@@ -36,3 +39,6 @@ api_v1_router.include_router(evidence_router)
 api_v1_router.include_router(jobs_router)
 api_v1_router.include_router(explainability_router)
 api_v1_router.include_router(ml_router)
+api_v1_router.include_router(earthdata_router)
+api_v1_router.include_router(sos_vv_inference_router)
+api_v1_router.include_router(cantarell_v3_inference_router)

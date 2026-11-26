@@ -36,7 +36,7 @@ export const ComparisonSlider: React.FC<ComparisonSliderProps> = ({
 
   return (
     <div
-      className={`relative w-full ${aspectRatio} rounded-xl overflow-hidden select-none border border-slate-800 bg-[#050911] shadow-2xl cursor-ew-resize`}
+      className={`relative w-full ${aspectRatio} rounded-xl overflow-hidden select-none border border-mx-border bg-[#050911] shadow-2xl cursor-ew-resize`}
       onMouseDown={() => setIsDragging(true)}
       onMouseUp={() => setIsDragging(false)}
       onMouseLeave={() => setIsDragging(false)}
@@ -64,7 +64,7 @@ export const ComparisonSlider: React.FC<ComparisonSliderProps> = ({
           className="absolute inset-0 w-full h-full object-cover max-w-none"
           style={{ width: '100%', height: '100%' }}
         />
-        <div className="absolute top-3 left-3 z-10 px-2 py-0.5 rounded bg-slate-900/80 border border-slate-700 text-[10px] font-mono text-slate-300 font-bold backdrop-blur-sm">
+        <div className="absolute top-3 left-3 z-10 px-2 py-0.5 rounded bg-mx-bg/80 border border-mx-border text-[10px] font-mono text-mx-text font-bold backdrop-blur-sm">
           {leftLabel}
         </div>
       </div>

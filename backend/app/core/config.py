@@ -51,6 +51,20 @@ class Settings(BaseSettings):
     CDS_API_KEY: str = ""
     CDS_API_URL: str = ""
 
+    # NASA Earthdata / ASF (server-side only — never expose to frontend)
+    EARTHDATA_USERNAME: str = ""
+    EARTHDATA_PASSWORD: str = ""
+    EARTHDATA_TOKEN: str = ""
+    EARTHDATA_NETRC_HOST: str = "urs.earthdata.nasa.gov"
+    ASF_HYP3_ENABLED: bool = False
+    ASF_HYP3_ENVIRONMENT: str = "prod"  # prod | test
+    NASA_OSCAR_ENABLED: bool = False
+    NASA_HARMONY_ENABLED: bool = False
+    NASA_GIBS_ENABLED: bool = True
+    NASA_OSCAR_COLLECTION_ID: str = "C2102958977-POCLOUD"
+    NASA_OSCAR_SHORT_NAME: str = "OSCAR_L4_OC_NRT_V2.0"
+    ASF_SEARCH_MAX_RESULTS: int = 50
+
     # Production detection defaults. Points at the frozen campaign artifact
     # (marinex_unet_v1.pt, see scripts/freeze_final_model.py). The 0.70
     # threshold is the frozen operating point from reports/calibration.json
@@ -62,15 +76,39 @@ class Settings(BaseSettings):
     PROD_DEFAULT_THRESHOLD: float = 0.70
     PROD_CONFIDENCE_MIN: float = 0.60
 
+    # Experimental SOS VV patch model (Phase 0.11 — not production)
+    SOS_VV_CHECKPOINT_PATH: str = (
+        "experiments/ml_v2/sos_vv_baseline_seed42/checkpoints/checkpoint_best.pt"
+    )
+    SOS_VV_VERIFY_CHECKSUM: bool = True
+    SOS_VV_DEFAULT_THRESHOLD: float = 0.50
+
+    # Experimental Cantarell V3 scene model (Phase 0.17 — not production)
+    CANTARELL_V3_CHECKPOINT_PATH: str = (
+        "experiments/ml_v3/cantarell_sos_finetune_v0/checkpoints/checkpoint_best.pt"
+    )
+    CANTARELL_V3_VERIFY_CHECKSUM: bool = True
+    CANTARELL_V3_DEFAULT_THRESHOLD: float = 0.50
+
     @property
     def prod_model_abs_path(self) -> Path:
         p = Path(self.PROD_MODEL_PATH)
         return p if p.is_absolute() else self.BASE_DIR.parent / p
 
+    @property
+    def sos_vv_checkpoint_abs_path(self) -> Path:
+        p = Path(self.SOS_VV_CHECKPOINT_PATH)
+        return p if p.is_absolute() else self.BASE_DIR.parent / p
+
+    @property
+    def cantarell_v3_checkpoint_abs_path(self) -> Path:
+        p = Path(self.CANTARELL_V3_CHECKPOINT_PATH)
+        return p if p.is_absolute() else self.BASE_DIR.parent / p
+
     model_config = SettingsConfigDict(
-        env_file=".env",
+        env_file=(str(BASE_DIR / ".env"), str(BASE_DIR.parent / ".env")),
         env_file_encoding="utf-8",
-        extra="ignore"
+        extra="ignore",
     )
 
 

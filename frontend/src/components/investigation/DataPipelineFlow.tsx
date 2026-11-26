@@ -87,17 +87,17 @@ export const DataPipelineFlow: React.FC = () => {
   ];
 
   return (
-    <div className="w-full bg-[#070c16]/90 border border-slate-800 rounded-2xl p-5 shadow-2xl backdrop-blur-md">
+    <div className="w-full bg-[#070c16]/90 border border-mx-border rounded-2xl p-5 shadow-2xl backdrop-blur-md">
       <div className="flex items-center justify-between mb-4">
         <div>
           <h3 className="text-sm font-bold text-white tracking-wide uppercase">
             MARINeX End-to-End Operational Pipeline
           </h3>
-          <p className="text-xs text-slate-400">
+          <p className="text-xs text-mx-secondary">
             From radar backscatter to court-admissible vessel attribution
           </p>
         </div>
-        <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-slate-900 border border-slate-800 text-slate-300 flex items-center gap-1">
+        <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-mx-bg border border-mx-border text-mx-text flex items-center gap-1">
           <CheckCircle2 className="w-3 h-3 text-emerald-400" />
           ALL STAGES AUTOMATED
         </span>
@@ -112,7 +112,7 @@ export const DataPipelineFlow: React.FC = () => {
               className={`relative p-3 rounded-xl bg-[#0a111e] border ${st.border} flex flex-col justify-between`}
             >
               <div className="flex items-center justify-between mb-2">
-                <span className="text-[10px] font-mono font-bold text-slate-500">
+                <span className="text-[10px] font-mono font-bold text-mx-muted">
                   0{st.step}
                 </span>
                 <span
@@ -127,7 +127,7 @@ export const DataPipelineFlow: React.FC = () => {
                 <h4 className="text-xs font-bold text-white leading-tight">
                   {st.title}
                 </h4>
-                <p className="text-[10px] text-slate-400 font-mono mt-0.5">
+                <p className="text-[10px] text-mx-secondary font-mono mt-0.5">
                   {st.sub}
                 </p>
               </div>

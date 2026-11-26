@@ -1,0 +1,20 @@
+# Model A — REAL_S1_V1 dual-pol U-Net (baseline contract). NOT auto-run in Phase 0.6.
+experiment_id: REAL_S1_V1_DUALPOL_BASELINE
+status: CONFIG_ONLY_NO_TRAINING
+model:
+  name: unet
+  in_channels: 2
+  num_classes: 1
+data:
+  dataset_id: REAL_S1_V1
+  manifest: data/manifests/REAL_S1_V1.csv
+  channels: [VV, VH]
+  preprocessing:
+    class: SARPreprocessor
+    strategy: percentile
+    clip_percentiles: [2.0, 98.0]
+  tile_size_px: 256
+checkpoint_dir: experiments/runs/real_s1_v1_dualpol_baseline
+notes: |
+  Frozen production reference: models/best_model/marinex_unet_v1.pt (synthetic path).
+  Real-data trainer: scripts/real_s1_train.py — unchanged.

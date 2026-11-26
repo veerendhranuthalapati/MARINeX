@@ -180,3 +180,33 @@ class EvidenceService:
                                        config={"weights": results.weights if hasattr(results, "weights") else {}}),
             related_entity_type="slick", related_entity_id=slick_id,
         )
+
+    @classmethod
+    def record_external_dataset(
+        cls,
+        db,
+        *,
+        incident_id: str,
+        title: str,
+        summary: str,
+        provenance: Dict[str, Any],
+        value: Optional[Dict[str, Any]] = None,
+        timestamp: Optional[datetime] = None,
+    ) -> Any:
+        provider = provenance.get("provider", "EXTERNAL")
+        return cls._record(
+            db,
+            incident_id=incident_id,
+            stage="EXTERNAL_DATA",
+            source=provider,
+            source_version=provenance.get("dataset_version") or "v1",
+            status_label=StatusLabel.OBSERVED.value,
+            confidence=1.0,
+            timestamp=timestamp or datetime.now(timezone.utc),
+            title=title,
+            summary=summary,
+            value=value or {},
+            provenance=provenance,
+            related_entity_type="incident",
+            related_entity_id=incident_id,
+        )
