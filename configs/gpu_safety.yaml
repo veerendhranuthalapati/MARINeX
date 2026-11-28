@@ -8,8 +8,11 @@ resume_c: 80
 emergency_stop_c: 90
 max_pause_s: 900        # 15 min: terminate and preserve checkpoint if still paused
 launch_stable_s: 600    # launch training only after <= resume_c for 10 continuous minutes
-resume_stable_s: 0      # resume as soon as temp <= resume_c (no extra soak after 80°C)
+resume_stable_s: 120    # after a pause, stay <= resume_c for this long before resuming (intentional cooldown)
 poll_interval_ms: 1000
+# Extra per-step sleep when still warm (pacing only; use with --train-cooldown-ms)
+step_extra_cooldown_soft_c: 76   # add ms below only when temp is above this
+step_extra_cooldown_ms_per_c: 35 # milliseconds per °C above step_extra_cooldown_soft_c, each optimizer step
 stale_reading_s: 15     # no temperature reading -> unsafe (pause / block)
 supervisor_cooldown_c: 70
 supervisor_min_cooldown_s: 600

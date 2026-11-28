@@ -49,6 +49,8 @@ class GpuSafetyPolicy:
     supervisor_min_cooldown_s: float
     supervisor_max_emergency_stops: int
     supervisor_latch_cooldown_s: float
+    step_extra_cooldown_soft_c: float  # pacing: extra per-step sleep when temp above this
+    step_extra_cooldown_ms_per_c: float
 
     def as_dict(self) -> dict:
         return asdict(self)
@@ -63,6 +65,8 @@ def load_policy(path: Path = CONFIG_PATH, pause_c: Optional[float] = None,
         "launch_stable_s": 600.0,
         "resume_stable_s": 300.0,
         "supervisor_latch_cooldown_s": 300.0,
+        "step_extra_cooldown_soft_c": 0.0,
+        "step_extra_cooldown_ms_per_c": 0.0,
     }
     pol = GpuSafetyPolicy(**{k: raw.get(k, defaults.get(k)) for k in GpuSafetyPolicy.__dataclass_fields__})
     over = {"pause_c": pause_c, "resume_c": resume_c, "emergency_stop_c": emergency_stop_c}

@@ -16,7 +16,9 @@ def test_policy_values():
     assert (p.pause_c, p.resume_c, p.emergency_stop_c) == (86, 80, 90)
     assert p.max_pause_s == 900
     assert p.launch_stable_s == 600
-    assert p.resume_stable_s == 0
+    assert p.resume_stable_s == 120
+    assert p.step_extra_cooldown_soft_c == 76
+    assert p.step_extra_cooldown_ms_per_c == 35
 
 
 def test_resume_requires_stable_window():

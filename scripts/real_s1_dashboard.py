@@ -120,6 +120,10 @@ def discover_jobs() -> list:
                 "status": "completed" if finished else ("running" if age < 300 else "idle"),
                 "tail": lines[-8:]}
 
+    bf = blob_feas_job_card()
+    if bf["progress"] or bf.get("worker_alive") or (blob_feas_out_dir() / "run.log").exists():
+        jobs.append(bf)
+
     job_from_log("Hard-negative index (TRAIN)", ROOT / "reports" / "real_s1_eval" / "hn_index_build.log", parse_hn)
     for label, sub in (("Baseline eval · best", "checkpoint_best"), ("Baseline eval · last", "checkpoint_last")):
         p = ROOT / "reports" / "real_s1_eval" / "full_20261105_slow_seed42" / sub / "eval.log"
@@ -277,6 +281,80 @@ def sos_vv_train_speed(
 
 JOB_LOG = ROOT / "reports" / "real_s1_round1" / "run_chain.log"
 _LIVE = {"t": 0.0, "row": None, "series": []}
+BLOB_FEAS_SCENE_TARGET = 3344
+_BLOB_FEAS_RATE = {"t": 0.0, "n": 0, "rate": None}
+
+
+def blob_feas_out_dir() -> Path:
+    root = os.environ.get("MARINEX_DATA_ROOT", "").strip()
+    if root:
+        return Path(root).expanduser().resolve() / "_blob_feas"
+    return Path.home() / "marinex_data" / "_blob_feas"
+
+
+def count_csv_data_rows(path: Path) -> int:
+    if not path.is_file():
+        return 0
+    with path.open("rb") as fh:
+        n = sum(1 for _ in fh)
+    return max(0, n - 1)
+
+
+def ascii_log_tail(path: Path, n: int = 400) -> list:
+    out = []
+    for ln in tail_lines(path, n):
+        s = "".join(ch if 32 <= ord(ch) < 127 else " " for ch in ln).strip()
+        if s:
+            out.append(s)
+    return out
+
+
+def blob_feas_job_card() -> dict:
+    out_dir = blob_feas_out_dir()
+    log_path = out_dir / "run.log"
+    scenes = count_csv_data_rows(out_dir / "scenes.csv")
+    blobs = count_csv_data_rows(out_dir / "blobs.csv")
+    sanity = _read_json(out_dir / "sanity.json") or {}
+    eval_ok = (out_dir / "eval_summary.json").is_file()
+    lock_pid = read_pid(out_dir / ".blob_feas.lock")
+    alive = pid_alive(lock_pid) if lock_pid else False
+    tail_all = ascii_log_tail(log_path, 300) if log_path.exists() else []
+    keys = ("extract", "sanity", "eval", "verdict", "repair", "SANITY")
+    tail = [t for t in tail_all if any(k in t for k in keys)]
+    if not tail:
+        tail = tail_all[-12:]
+    else:
+        tail = tail[-12:]
+    sane = bool(sanity) and all(v.get("ok") for v in sanity.values() if isinstance(v, dict))
+    if eval_ok:
+        stage, status = "eval complete", "completed"
+    elif alive and scenes >= BLOB_FEAS_SCENE_TARGET:
+        stage, status = "sklearn eval", "running"
+    elif alive:
+        stage, status = "extract + blob features", "running"
+    elif scenes >= BLOB_FEAS_SCENE_TARGET and not eval_ok:
+        stage, status = "eval pending", "idle"
+    else:
+        stage, status = "extract", "idle" if scenes == 0 else "idle"
+    rel_log = str(log_path) if log_path.exists() else ""
+    try:
+        rel_log = str(log_path.relative_to(ROOT))
+    except ValueError:
+        pass
+    return {
+        "name": "Blob feasibility (REAL_S1)",
+        "log_path": rel_log,
+        "stage": stage,
+        "progress": scenes,
+        "total": BLOB_FEAS_SCENE_TARGET,
+        "status": status,
+        "blobs_rows": blobs,
+        "sanity_ok": sane if sanity else None,
+        "eval_summary": eval_ok,
+        "worker_pid": lock_pid,
+        "worker_alive": alive,
+        "tail": tail,
+    }
 
 
 def live_gpu():
@@ -517,6 +595,73 @@ def _read_json(path: Path):
         return None
 
 
+def status_blob_feas() -> dict:
+    """Read-only status for scripts/blob_feasibility.py outputs under _blob_feas/."""
+    now = time.time()
+    job = blob_feas_job_card()
+    live = live_gpu()
+    scenes = int(job["progress"])
+    global _BLOB_FEAS_RATE  # noqa: PLW0603
+    if _BLOB_FEAS_RATE["n"] and scenes > _BLOB_FEAS_RATE["n"] and now > _BLOB_FEAS_RATE["t"]:
+        _BLOB_FEAS_RATE["rate"] = (scenes - _BLOB_FEAS_RATE["n"]) / (now - _BLOB_FEAS_RATE["t"])
+    _BLOB_FEAS_RATE["t"] = now
+    _BLOB_FEAS_RATE["n"] = scenes
+    rate = _BLOB_FEAS_RATE["rate"]
+    if job.get("eval_summary"):
+        state = "COMPLETED"
+    elif job.get("worker_alive") and scenes >= BLOB_FEAS_SCENE_TARGET:
+        state = "EVALUATING"
+    elif job.get("worker_alive"):
+        state = "EXTRACTING"
+    elif scenes >= BLOB_FEAS_SCENE_TARGET and not job.get("eval_summary"):
+        state = "EVAL_PENDING"
+    else:
+        state = "IDLE"
+    eta = (BLOB_FEAS_SCENE_TARGET - scenes) / rate if rate and scenes < BLOB_FEAS_SCENE_TARGET else None
+    if state == "EVALUATING" and job.get("worker_alive"):
+        eta = None
+    scenes_per_min = rate * 60.0 if rate else None
+    log_tail = job.get("tail") or []
+    return {
+        "experiment": "blob_feasibility (_blob_feas)",
+        "track": "blob_feas",
+        "now": now,
+        "state": state,
+        "telemetry_age_s": None,
+        "train_pid": job.get("worker_pid"),
+        "train_alive": bool(job.get("worker_alive")),
+        "supervisor_pid": None,
+        "supervisor_alive": False,
+        "epochs_total": 2,
+        "steps_per_epoch": BLOB_FEAS_SCENE_TARGET,
+        "epoch": 1 if scenes < BLOB_FEAS_SCENE_TARGET else 2,
+        "step_in_epoch": scenes if scenes < BLOB_FEAS_SCENE_TARGET else 0,
+        "steps_per_sec": rate,
+        "eta_epoch_train_s": eta,
+        "last": live,
+        "series": [],
+        "pause_samples_in_window": 0,
+        "thermal_log": [],
+        "pacing": None,
+        "history": [],
+        "log_tail": log_tail,
+        "supervisor_tail": [
+            "scenes %d / %d · blobs %s" % (scenes, BLOB_FEAS_SCENE_TARGET, job.get("blobs_rows")),
+            "sanity folded: %s" % job.get("sanity_ok"),
+            "eval_summary.json: %s" % job.get("eval_summary"),
+            "worker pid %s %s" % (job.get("worker_pid"), "alive" if job.get("worker_alive") else "not running"),
+        ],
+        "live": live,
+        "live_series": list(_LIVE["series"]),
+        "jobs": [job],
+        "checkpoints": {},
+        "preflight": {},
+        "safety": _safety(),
+        "blob_feas": job,
+        "scenes_per_min": scenes_per_min,
+    }
+
+
 def status(exp: str) -> dict:
     exp_dir = RUNS / exp
     now = time.time()
@@ -688,7 +833,7 @@ svg text{fill:var(--mut);font-size:10px}.two{display:grid;grid-template-columns:
 const COL={RUNNING:'var(--ok)',VALIDATING:'var(--info)',PAUSED_THERMAL:'var(--warn)',CHECKPOINTING:'var(--info)',
 STALLED:'var(--bad)',FAILED:'var(--bad)',THERMAL_LATCH:'var(--bad)',RESUMING:'var(--warn)',COMPLETED:'var(--ok)',EARLY_STOPPED:'var(--ok)',
 MEASURING:'var(--info)',IDLE:'#667085',TRAINING:'var(--ok)',COOLING:'var(--warn)',WAITING_COOLDOWN:'var(--warn)',
-CHILD_EXIT_RECOVER:'var(--warn)',DONE:'var(--ok)'};
+CHILD_EXIT_RECOVER:'var(--warn)',DONE:'var(--ok)',EXTRACTING:'var(--info)',EVALUATING:'var(--info)',EVAL_PENDING:'var(--warn)'};
 const $=id=>document.getElementById(id);
 const fmtS=s=>{if(s==null||!isFinite(s))return'–';s=Math.round(s);const h=Math.floor(s/3600),m=Math.floor(s%3600/60);
 return h?`${h}h ${m}m`:m?`${m}m ${s%60}s`:`${s}s`};
@@ -725,9 +870,10 @@ async function tick(){
  (d.jobs||[]).forEach(J=>{
   const el=document.createElement('div'); el.className='card'; el.style.marginBottom='12px';
   const pct=J.total&&J.progress!=null?(100*J.progress/J.total).toFixed(1)+'%':'0';
+  const sub=J.blobs_rows!=null?`blobs ${J.blobs_rows} rows · sanity ${J.sanity_ok===true?'OK':J.sanity_ok===false?'FAIL':'pending'} · eval json ${J.eval_summary?'yes':'no'}`:'';
   el.innerHTML=`<h2>Background · ${J.name||'job'}</h2><div class="v" style="font-size:16px">${J.status||'?'} · ${J.stage||''}</div>
   <div class="bar"><i style="width:${pct}"></i></div>
-  <div class="sub">${J.progress!=null&&J.total?J.progress+' / '+J.total:''}</div>
+  <div class="sub">${J.progress!=null&&J.total?J.progress+' / '+J.total:''}${sub?' · '+sub:''}</div>
   <pre style="max-height:120px">${(J.tail||[]).join('\\n')}</pre>`; jc.appendChild(el);});
  const B=d.checkpoints||{}; const bm=B.best_metrics||{};
  $('bestep').textContent=bm.epoch!=null?('epoch '+bm.epoch+(bm.val_dice!=null?' · val dice '+(+bm.val_dice).toFixed(4):'')):'–';
@@ -736,15 +882,15 @@ async function tick(){
  if(useLive){$('pill').textContent=d.state==='MEASURING'?'MEASURING':d.state;
   $('pill').style.background=COL[d.state]||'#667085';
   document.title=`${$('pill').textContent} · ${L.temp!=null?L.temp+'°C · ':''}MARINeX`}
- $('ep').textContent=d.epoch?`${d.epoch} / ${d.epochs_total||'?'}`:'–';
+ $('ep').textContent=d.track==='blob_feas'?(d.state==='EXTRACTING'?'extract':d.state==='EVALUATING'?'eval':'phase'):(d.epoch?`${d.epoch} / ${d.epochs_total||'?'}`:'–');
  const sp=d.steps_per_epoch,si=d.step_in_epoch;
  $('st').textContent=si!=null?`${si} / ${sp}`:'–';$('stbar').style.width=si!=null&&sp?(100*si/sp).toFixed(1)+'%':'0';
  $('temp').textContent=L.temp!=null?`${L.temp} °C`:'–';$('temp').style.color=L.temp>=PAUSE?'var(--bad)':L.temp>=PAUSE-4?'var(--warn)':'';
  $('tempsub').textContent=`pause ≥${PAUSE} · resume ≤${RESUME} · ${d.pause_samples_in_window} cooling samples in window`;
  $('util').textContent=L.util!=null?`${L.util}% · ${L.power!=null?Math.round(L.power)+' W':'–'}`:'–';
  $('vram').textContent=L.vram!=null?`VRAM ${L.vram}/${L.vram_total} MiB · clk ${L.sm_clock||'–'} · fan ${L.fan||'n/a'} · ${L.stage||d.state}`:'';
- const spm=d.steps_per_sec?d.steps_per_sec*60:null;
- $('rate').textContent=spm!=null?`${spm.toFixed(1)} steps/min`:'–';
+ const spm=d.track==='blob_feas'?(d.scenes_per_min||(d.steps_per_sec?d.steps_per_sec*60:null)):(d.steps_per_sec?d.steps_per_sec*60:null);
+ $('rate').textContent=spm!=null?(`${spm.toFixed(1)} `+(d.track==='blob_feas'?'scenes/min':'steps/min')):'–';
  let eta='';
  if(d.eta_epoch_train_s)eta=`train ~${fmtS(d.eta_epoch_train_s)} then VAL`;
  if(d.track==='sos_vv'&&d.eta_epoch_wall_s)eta+=(eta?' · ':'')+`wall ~${fmtS(d.eta_epoch_wall_s)} (avg epoch)`;
@@ -793,12 +939,15 @@ def make_handler(status_fn):
 
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    ap.add_argument("--track", choices=("real_s1", "sos_vv"), default="real_s1",
-                    help="real_s1 (default) or sos_vv Phase 0.9")
+    ap.add_argument("--track", choices=("real_s1", "sos_vv", "blob_feas"), default="real_s1",
+                    help="real_s1 (default), sos_vv Phase 0.9, or blob_feas (_blob_feas)")
     ap.add_argument("--experiment", default="", help="run id (default: most recently active)")
     ap.add_argument("--port", type=int, default=8765)
     args = ap.parse_args()
-    if args.track == "sos_vv":
+    if args.track == "blob_feas":
+        label = "blob_feasibility"
+        status_fn = status_blob_feas
+    elif args.track == "sos_vv":
         if not SOS_VV_DIR.is_dir():
             raise SystemExit("no SOS run at %s" % SOS_VV_DIR)
         label = "sos_vv_baseline_seed42"

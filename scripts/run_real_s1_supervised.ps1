@@ -22,7 +22,7 @@ param(
         "--epochs", "30", "--batch-size", "2", "--no-amp", "--crops", "4",
         "--eval-chunk-size", "4", "--eval-sync-every", "2", "--seed", "42",
         "--workers", "0",
-        "--train-cooldown-ms", "100", "--eval-cooldown-ms", "200"
+        "--train-cooldown-ms", "250", "--eval-cooldown-ms", "500"
     ),
     [string[]]$ExtraArgs = @()
 )

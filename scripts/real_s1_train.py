@@ -626,7 +626,7 @@ def _load_pair(r):
 
 
 def make_safety_watcher(args, telemetry: "TelemetryState", log, device: str,
-                        _reader=None, _sleep=None):
+                        log_dir=None, _reader=None, _sleep=None):
     """GPU thermal safety from configs/gpu_safety.yaml (flags may only tighten).
 
     Mandatory on CUDA -- it cannot be disabled from the command line. Pauses
@@ -640,26 +640,47 @@ def make_safety_watcher(args, telemetry: "TelemetryState", log, device: str,
     policy = load_policy(pause_c=args.thermal_pause_c, resume_c=args.thermal_resume_c,
                          emergency_stop_c=args.thermal_emergency_c)
     state = {"prev": None}
+    events_path = thermal_state_path = None
+    if log_dir is not None:
+        logs = Path(log_dir)
+        events_path = logs / "thermal_events.jsonl"
+        thermal_state_path = logs / "thermal_state.json"
+
+    def _write_thermal_state(body: dict) -> None:
+        if thermal_state_path is None:
+            return
+        thermal_state_path.parent.mkdir(parents=True, exist_ok=True)
+        body.setdefault("updated_at", datetime.now(timezone.utc).isoformat())
+        thermal_state_path.write_text(json.dumps(body, indent=2), encoding="utf-8")
 
     def on_pause(active: bool) -> None:
-        if telemetry is None:
-            return
-        if active:
-            state["prev"] = telemetry.stage
-            telemetry.set_stage("thermal_pause")
-        else:
-            telemetry.set_stage(state["prev"] or "idle")
+        if telemetry is not None:
+            if active:
+                state["prev"] = telemetry.stage
+                telemetry.set_stage("thermal_pause")
+            else:
+                telemetry.set_stage(state["prev"] or "idle")
+        if not active:
+            _write_thermal_state({"paused": False})
+
+    def on_pause_tick(info: dict) -> None:
+        _write_thermal_state({"paused": True, **info})
 
     def sleep_bump(s: float) -> None:
         (_sleep or time.sleep)(s)
         if telemetry is not None:
             telemetry.set_stage("thermal_pause", bump_progress=True)  # not a stall
 
-    w = GpuSafetyWatcher(policy, log=log, on_pause_state=on_pause, _sleep=sleep_bump,
-                         _reader=_reader)
+    w = GpuSafetyWatcher(policy, log=log, on_pause_state=on_pause, on_pause_tick=on_pause_tick,
+                         events_path=events_path, _sleep=sleep_bump, _reader=_reader)
     log("gpu safety: pause>=%.0fC resume<=%.0fC emergency_stop>=%.0fC max_pause=%.0fs "
+        "resume_stable=%.0fs step_extra>=%.0fC @%dms/C "
         "(configs/gpu_safety.yaml; execution pacing only)"
-        % (policy.pause_c, policy.resume_c, policy.emergency_stop_c, policy.max_pause_s))
+        % (policy.pause_c, policy.resume_c, policy.emergency_stop_c, policy.max_pause_s,
+           policy.resume_stable_s, policy.step_extra_cooldown_soft_c,
+           policy.step_extra_cooldown_ms_per_c))
+    if events_path is not None:
+        log("gpu safety: thermal log -> %s" % events_path)
     return w
 
 
@@ -1703,7 +1724,7 @@ def train_experiment(args, rows, split_map, split_data) -> Path:
     global_step = 0
     train_cooldown_s = max(0.0, float(args.train_cooldown_ms) / 1000.0)
     safety = make_safety_watcher(args, telemetry if args.telemetry else None, exp.log,
-                                 dev["device"])
+                                 dev["device"], log_dir=exp.log_dir)
     thermal = safety.check if safety is not None else None
     if safety is not None:
         import atexit
@@ -1715,8 +1736,14 @@ def train_experiment(args, rows, split_map, split_data) -> Path:
                safety.policy.resume_c if safety else "off"))
 
     def pace() -> None:
-        if train_cooldown_s:
-            time.sleep(train_cooldown_s)
+        sleep_s = train_cooldown_s
+        if safety is not None and safety.policy.step_extra_cooldown_ms_per_c > 0:
+            t = safety.temp
+            soft = safety.policy.step_extra_cooldown_soft_c
+            if t is not None and t > soft:
+                sleep_s += (t - soft) * safety.policy.step_extra_cooldown_ms_per_c / 1000.0
+        if sleep_s > 0.0:
+            time.sleep(sleep_s)
         if thermal is not None:
             thermal()
 
