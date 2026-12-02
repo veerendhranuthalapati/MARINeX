@@ -69,6 +69,11 @@ from ml.utils.gpu_safety import (THERMAL_EXIT_CODE, GpuSafetyWatcher, ThermalEme
 MANIFEST_CSV = Path("data/manifests/REAL_S1_V1.csv")
 SPLIT_JSON = Path("data/splits/real_s1_v1_split.json")
 EXPERIMENTS_DIR = Path("experiments/real_s1")
+
+
+def set_experiments_dir(root: Path) -> None:
+    global EXPERIMENTS_DIR
+    EXPERIMENTS_DIR = Path(root)
 CHECKPOINT_FORMAT = "marinex_real_s1_experiment_v1"
 
 HISTORY_COLS = ["epoch", "train_loss", "train_iou", "train_dice", "val_loss",
@@ -723,6 +728,11 @@ def full_val_evaluate(model: nn.Module, val_rows, split_map, *, tile: int, devic
     loss_tot, loss_n = 0.0, 0
     t0 = time.time()
     for k, r in enumerate(rows):
+        heartbeat = getattr(telemetry, "campaign_heartbeat", None)
+        if heartbeat:
+            if (heartbeat.path.parent / "STOP").exists():
+                raise SystemExit(85)
+            heartbeat.update(scenes_done=k)
         if r.sample_id in done and "val_loss_sum" in done[r.sample_id]:
             loss_tot += done[r.sample_id]["val_loss_sum"]
             loss_n += done[r.sample_id]["val_loss_n"]
@@ -1140,9 +1150,10 @@ def resolve_batch_size(requested: int, measured_max: int, accum_override: int):
 # Experiment lifecycle (immutability + crash recovery)
 # --------------------------------------------------------------------------- #
 class Experiment:
-    def __init__(self, exp_id: str, device: str):
+    def __init__(self, exp_id: str, device: str, experiments_root: Path | None = None):
         self.exp_id = exp_id
-        self.dir = EXPERIMENTS_DIR / exp_id
+        base = Path(experiments_root) if experiments_root else EXPERIMENTS_DIR
+        self.dir = base / exp_id
         self.ckpt_dir = self.dir / "checkpoints"
         self.log_dir = self.dir / "logs"
         self.device = device
@@ -1204,7 +1215,7 @@ class Experiment:
             raise SystemExit("split sha256 mismatch: config=%s file=%s" % (cfg_sh, file_sh))
 
     def create(self):
-        if self.dir.exists() and any(self.dir.iterdir()):
+        if self.dir.exists() and any(self.dir.iterdir()) and not getattr(self, "_campaign_container", False):
             raise SystemExit("cannot create %s: dir not empty; use --resume or --new"
                              % self.dir)
         self.ckpt_dir.mkdir(parents=True, exist_ok=True)
@@ -1243,8 +1254,8 @@ class Experiment:
     best_selection_key = None
 
     def _payload(self, epoch: int, model, opt, sched, scaler, history,
-                 best_val_dice: float, best_epoch: int) -> dict:
-        return {
+                 best_val_dice: float, best_epoch: int, *, include_rng: bool = False) -> dict:
+        payload = {
             "best_selection_key": self.best_selection_key,
             "format": CHECKPOINT_FORMAT,
             "experiment_id": self.exp_id,
@@ -1259,11 +1270,16 @@ class Experiment:
             "config": self.cfg,
             "saved_at": datetime.now(timezone.utc).isoformat(),
         }
+        if include_rng:
+            from ml.training.campaign_rng import capture_rng_state
+            payload["campaign_rng_v1"] = capture_rng_state()
+        return payload
 
     def save_checkpoint(self, epoch: int, model, opt, sched, scaler, history,
-                        best_val_dice: float, best_epoch: int, is_best: bool):
+                        best_val_dice: float, best_epoch: int, is_best: bool,
+                        include_rng: bool = False):
         payload = self._payload(epoch, model, opt, sched, scaler, history,
-                                best_val_dice, best_epoch)
+                                best_val_dice, best_epoch, include_rng=include_rng)
         for name in ("checkpoint_last.pt",):
             tmp = self._ckpt(name + ".tmp")
             torch.save(payload, tmp)
@@ -1385,11 +1401,14 @@ def train_experiment(args, rows, split_map, split_data) -> Path:
               if False else "[BOOT %s] %.3fs" % (name, t_now - t_prev))
         return t_now
 
+    if getattr(args, "experiments_root", ""):
+        set_experiments_dir(Path(args.experiments_root))
     seed_all(args.seed)
     dev = device_info(getattr(args, "device", "auto"))
 
     train_rows = [r for r in rows if split_map.get(r.sample_id) == "TRAIN"]
-    val_rows = [r for r in rows if split_map.get(r.sample_id) == "VAL"]
+    val_rows_all = [r for r in rows if split_map.get(r.sample_id) == "VAL"]
+    val_rows = list(val_rows_all)
     if args.tiny:
         train_rows = _pick_tiny_scenes(train_rows, args.tiny_scenes)
         # Tiny gate must not evaluate the full 386-scene VAL every epoch:
@@ -1404,15 +1423,37 @@ def train_experiment(args, rows, split_map, split_data) -> Path:
     # legacy protocol (reproducing pre-2026-11-06 runs) or the tiny gate.
     selection = "legacy_val_dice" if args.tiny else (args.selection or "full_val")
     n_val_split = sum(1 for s in split_map.values() if s == "VAL")
-    if selection == "full_val" and getattr(args, "val_max_scenes", 0) > 0:
+    val_epoch_subset = int(getattr(args, "val_epoch_subset", 0) or 0)
+    val_full_on_best = bool(getattr(args, "val_full_on_best", False))
+    val_subset_path = None
+    if val_epoch_subset > 0 and not args.tiny:
+        val_subset_path = (Path(args.val_epoch_subset_file)
+                           if getattr(args, "val_epoch_subset_file", "")
+                           else None)
+        if val_subset_path is None or not str(val_subset_path).strip():
+            val_subset_path = EXPERIMENTS_DIR / args.experiment / "val_epoch_subset.json"
+        if val_subset_path.exists():
+            sub = json.loads(val_subset_path.read_text(encoding="utf-8"))
+            ids = set(sub.get("sample_ids") or [])
+            val_rows = sorted([r for r in val_rows_all if r.sample_id in ids],
+                              key=lambda x: x.sample_id)
+            if len(val_rows) != val_epoch_subset:
+                raise SystemExit("val_epoch_subset file: expected %d scenes, got %d"
+                                 % (val_epoch_subset, len(val_rows)))
+        else:
+            val_rows = _pick_val_subset(val_rows_all, val_epoch_subset)
+    elif getattr(args, "val_max_scenes", 0) > 0 and not args.tiny:
+        val_rows = _pick_val_subset(val_rows, int(args.val_max_scenes))
+    if selection == "full_val" and getattr(args, "val_max_scenes", 0) > 0 and not val_epoch_subset:
         raise SystemExit("--val-max-scenes caps VAL; model selection must use all %d VAL scenes. "
                          "Use --selection legacy_val_dice only to reproduce the old protocol."
                          % n_val_split)
-    if selection == "full_val" and len(val_rows) != n_val_split:
+    if selection == "full_val" and not val_epoch_subset and len(val_rows) != n_val_split:
         raise SystemExit("full VAL: %d of %d VAL scenes available on disk; refusing a partial "
                          "selection set" % (len(val_rows), n_val_split))
-    if getattr(args, "val_max_scenes", 0) > 0 and not args.tiny:
-        val_rows = _pick_val_subset(val_rows, int(args.val_max_scenes))
+    if val_epoch_subset and len(val_rows) != val_epoch_subset:
+        raise SystemExit("val_epoch_subset=%d but %d VAL scenes resolved"
+                         % (val_epoch_subset, len(val_rows)))
 
     # A2 hard-negative windows (TRAIN look-alikes only; validated hard).
     hn_origins, hn_cfg = {}, None
@@ -1440,7 +1481,22 @@ def train_experiment(args, rows, split_map, split_data) -> Path:
         raise SystemExit("--hard-negative-index given but --hard-negative-fraction is 0")
 
     exp = Experiment(args.experiment, dev["device"])
+    sampling_tables = None
+    if args.hardneg_blobs or args.hardneg_weight != 1.0 or args.lookalike_weight != 1.0:
+        from ml.data.real.retrain_sampling import load_tables
+        if not args.hardneg_blobs or not args.sampling_tables:
+            raise SystemExit("weighted sampling requires --hardneg-blobs and --sampling-tables")
+        sampling_tables = load_tables(args.sampling_tables, args.hardneg_blobs, split_map,
+                                      args.hardneg_weight, args.lookalike_weight)
     state = exp.state()
+    if getattr(args, "campaign_v2", False) and state == "partial" and not args.resume:
+        # A launch container may hold only this campaign's prelaunch evidence.
+        allowed = {"expected_sampling.json", "supervisor.log", "supervisor_state.json", "heartbeat.json"}
+        allowed.update("attempt_%d.%s" % (n, ext) for n in range(1, 4) for ext in ("log", "pid", "spawn.json"))
+        if not {p.name for p in exp.dir.iterdir()} <= allowed:
+            raise SystemExit("campaign container contains unexpected files; refusing overwrite")
+        exp._campaign_container = True
+        state = "empty"
 
     def fresh_cfg():
         pos_weight = _compute_pos_weight(train_rows) if args.pos_weight < 0.0 \
@@ -1466,8 +1522,12 @@ def train_experiment(args, rows, split_map, split_data) -> Path:
             "brightness_db": args.brightness_db if args.brightness_db is not None else 0.0,
             "train_images": len(train_rows),
             "val_scenes": len(val_rows),
+            "val_scenes_full_split": n_val_split,
             "val_sample_ids": [r.sample_id for r in val_rows]
-            if getattr(args, "val_max_scenes", 0) > 0 and not args.tiny else "FULL_VAL",
+            if (val_epoch_subset or getattr(args, "val_max_scenes", 0) > 0) and not args.tiny
+            else "FULL_VAL",
+            "val_epoch_subset": val_epoch_subset or None,
+            "val_full_on_best": val_full_on_best,
             "sample_ids": [r.sample_id for r in train_rows],
             "scheduler": "constant" if args.constant_lr else "cosine", "device": dev,
             "dice_mode": args.dice_mode or "per_sample",
@@ -1479,6 +1539,11 @@ def train_experiment(args, rows, split_map, split_data) -> Path:
             "val_bootstrap": int(args.val_bootstrap),
             "workers": int(args.workers),
             "hard_negative": hn_cfg,
+            **({"weighted_sampling": {"hardneg_blobs": args.hardneg_blobs,
+                 "hardneg_weight": args.hardneg_weight, "lookalike_weight": args.lookalike_weight,
+                 "sampling_tables": args.sampling_tables,
+                 "table_sha256": sha256_file(Path(args.sampling_tables)),
+                 "blob_counts": sampling_tables["blob_counts"]}} if sampling_tables else {}),
             "gpu_safety": (load_policy(pause_c=args.thermal_pause_c, resume_c=args.thermal_resume_c,
                                        emergency_stop_c=args.thermal_emergency_c).as_dict()
                            if dev["device"] == "cuda" else None),
@@ -1487,11 +1552,31 @@ def train_experiment(args, rows, split_map, split_data) -> Path:
                        "eval_chunk_size": args.eval_chunk_size,
                        "eval_sync_every": args.eval_sync_every},
             "git_dirty_at_create": git_dirty(),
+            **({"retrain_v2": {"scene_norm": args.scene_norm}} if getattr(args, "scene_norm", "") else {}),
         }
 
+    if getattr(args, "require_resume", False) and args.resume:
+        ck = exp.path("checkpoints/checkpoint_last.pt")
+        if not ck.exists() and not exp.has_preeval():
+            raise SystemExit(
+                "--require-resume: no checkpoint at %s (refusing silent --resume no-op)" % ck)
+
     if state in ("absent", "empty"):
+        if args.resume and getattr(args, "require_resume", False):
+            raise SystemExit("experiment %r absent/empty but --require-resume set" % args.experiment)
         exp.cfg = fresh_cfg()
         exp.create()
+        if val_epoch_subset > 0 and (val_subset_path is None or not val_subset_path.exists()):
+            if val_subset_path is None:
+                val_subset_path = exp.path("val_epoch_subset.json")
+            val_subset_path.write_text(json.dumps({
+                "n": val_epoch_subset,
+                "sample_ids": [r.sample_id for r in val_rows],
+                "method": "stratified_pick_val_subset",
+                "seed": int(args.seed),
+            }, indent=1), encoding="utf-8")
+            exp.log("wrote fixed VAL epoch subset (%d scenes) -> %s"
+                    % (val_epoch_subset, val_subset_path))
         resume_ck = None
     elif state == "active":
         if args.new:
@@ -1544,6 +1629,12 @@ def train_experiment(args, rows, split_map, split_data) -> Path:
         raise SystemExit("--stop-after-epoch %s differs from the experiment's %s"
                          % (args.stop_after_epoch, cfg_stop))
     cfg_hn = exp.cfg.get("hard_negative")
+    if sampling_tables is not None:
+        weighted_cfg = exp.cfg.get("weighted_sampling", {})
+        if (weighted_cfg.get("table_sha256") != sha256_file(Path(args.sampling_tables))
+                or weighted_cfg.get("hardneg_weight") != args.hardneg_weight
+                or weighted_cfg.get("lookalike_weight") != args.lookalike_weight):
+            raise SystemExit("weighted sampling config changed on resume")
     if (cfg_hn or None) != (hn_cfg or None):
         keys = ("index_sha256", "fraction")
         if not cfg_hn or not hn_cfg or any(cfg_hn.get(k) != hn_cfg.get(k) for k in keys):
@@ -1625,6 +1716,9 @@ def train_experiment(args, rows, split_map, split_data) -> Path:
             sched.load_state_dict(sched_st)
         if scaler_st := load_ck.get("scaler_state_dict"):
             scaler.load_state_dict(scaler_st)
+        if getattr(args, "campaign_rng_checkpoint", False):
+            from ml.training.campaign_rng import restore_rng_state
+            restore_rng_state(load_ck.get("campaign_rng_v1"))
         start_epoch = done_epoch + 1
         best_dice = float(load_ck["best_val_dice"])
         best_epoch = int(load_ck["best_epoch"])
@@ -1662,6 +1756,10 @@ def train_experiment(args, rows, split_map, split_data) -> Path:
     # so a native crash of the training thread still leaves complete evidence
     # on disk. It can NEVER crash training.
     telemetry = TelemetryState(args.experiment)
+    heartbeat = getattr(args, "_campaign_heartbeat", None)
+    if heartbeat:
+        heartbeat.telemetry = telemetry
+        telemetry.campaign_heartbeat = heartbeat
     monitor = None
     if args.telemetry:
         monitor = GPUTelemetryMonitor(
@@ -1691,13 +1789,26 @@ def train_experiment(args, rows, split_map, split_data) -> Path:
                        hard_negative_fraction=float((exp.cfg.get("hard_negative") or {})
                                                     .get("fraction", 0.0)),
                        hard_negative_origins=hn_origins,
-                       brightness_db=float(exp.cfg.get("brightness_db", 0.0)))
+                       brightness_db=float(exp.cfg.get("brightness_db", 0.0)),
+                       worker_seed_fix=bool(getattr(args, "worker_seed_fix", False)),
+                       sampling_tables=sampling_tables)
+    if getattr(args, "worker_seed_fix", False):
+        exp.cfg.setdefault("retrain_v2", {})["worker_seed_fix"] = True
+        exp.write_config()
     if hn_origins:
         exp.log("A2 sampler: %d TRAIN look-alike images with %d dark windows; fraction=%.2f"
                 % (len(hn_origins), sum(len(v) for v in hn_origins.values()),
                    ds.hard_negative_fraction))
-    loader = torch.utils.data.DataLoader(ds, batch_size=per_step, shuffle=True,
-                                         num_workers=args.workers)
+    def _worker_init_crop_rng(worker_id: int) -> None:  # noqa: ARG001
+        wi = torch.utils.data.get_worker_info()
+        if wi is not None and hasattr(wi.dataset, "_refresh_worker_crop_rng"):
+            wi.dataset._refresh_worker_crop_rng()
+
+    from ml.data.real.retrain_sampling import SceneSampler
+    sampler = SceneSampler(ds, sampling_tables, args.seed) if sampling_tables else None
+    loader = torch.utils.data.DataLoader(
+        ds, batch_size=per_step, shuffle=sampler is None, sampler=sampler, num_workers=args.workers,
+        worker_init_fn=_worker_init_crop_rng if ds.worker_seed_fix and args.workers > 0 else None)
 
     if os.environ.get("MARINEX_CONSTRUCT_ONLY") == "1":
         print("\n[CONSTRUCT_ONLY] dataset items=%d  collected_cache=%s  "
@@ -1761,6 +1872,9 @@ def train_experiment(args, rows, split_map, split_data) -> Path:
 
     t0 = time.time()
     for epoch in range(start_epoch, last_epoch + 1):
+        ds.set_epoch(epoch)
+        if heartbeat:
+            heartbeat.update(phase="train", epoch=epoch, scenes_done=0)
         # resumed mid-epoch: training already ran, only validation is pending
         skip_train = eval_pending is not None and epoch == int(eval_pending["epoch"])
         model.train()
@@ -1771,6 +1885,7 @@ def train_experiment(args, rows, split_map, split_data) -> Path:
         draws = Counter()       # (class, draw) -> crops
         draws_empty = Counter()  # (class, draw) -> crops with an empty mask
         draws_pos = Counter()    # (class, draw) -> positive pixels
+        blob_crops = 0
         t_ep = time.time()
         opt.zero_grad(set_to_none=True)
         micro = 0
@@ -1781,6 +1896,8 @@ def train_experiment(args, rows, split_map, split_data) -> Path:
             opt.zero_grad(set_to_none=True)
 
         for img, mask, _meta in (() if skip_train else loader):
+            if heartbeat and exp.path("STOP").exists():
+                raise SystemExit(85)
             if telemetry is not None:
                 telemetry.set_stage("data_load", epoch=epoch, global_step=global_step,
                                     batch=micro)
@@ -1806,6 +1923,12 @@ def train_experiment(args, rows, split_map, split_data) -> Path:
             except (torch.cuda.OutOfMemoryError, RuntimeError) as exc:  # noqa: BLE001
                 if isinstance(exc, RuntimeError) and "out of memory" not in str(exc).lower():
                     raise
+                if getattr(args, "strict_oom", False):
+                    exp.save_checkpoint(max(epoch - 1, 0), model, opt, sched, scaler, history,
+                                        best_dice, best_epoch, is_best=False,
+                                        include_rng=getattr(args, "campaign_rng_checkpoint", False))
+                    raise SystemExit(
+                        "strict OOM at epoch %d micro=%d: %s" % (epoch, micro, exc))
                 torch.cuda.empty_cache()
                 opt.zero_grad(set_to_none=True)
                 exp.log("  [OOM-guard] skipped microbatch (empty_cache); "
@@ -1818,6 +1941,8 @@ def train_experiment(args, rows, split_map, split_data) -> Path:
             if loss_fn.last is not None:
                 comp_sum += loss_fn.last.double().cpu() * img.size(0)
             msum = mask.flatten(1).sum(1).tolist()
+            if sampling_tables is not None:
+                blob_crops += int(_meta["zero_overlap_blob_crop"].sum())
             for kl, dr, ms in zip(_meta.get("klass", []), _meta.get("draw", []), msum):
                 draws[(kl, dr)] += 1
                 draws_pos[(kl, dr)] += int(ms)
@@ -1868,9 +1993,13 @@ def train_experiment(args, rows, split_map, split_data) -> Path:
                                              "positive_pixels": draws_pos[k]}
                               for k, v in sorted(draws.items())},
             "note": ("counts come from per-crop metadata, valid for any --workers"),
+            **({"zero_overlap_blob_crops": blob_crops,
+                "zero_overlap_blob_crop_share": blob_crops / max(n, 1)} if sampling_tables else {}),
         }
 
         model.eval()
+        if heartbeat:
+            heartbeat.update(phase="checkpoint")
         if skip_train:
             ts = eval_pending["train_stats"]
             tl, tiou, tdice = ts["train_loss"], ts["train_iou"], ts["train_dice"]
@@ -1907,6 +2036,8 @@ def train_experiment(args, rows, split_map, split_data) -> Path:
         }
 
         if selection == "full_val":
+            if heartbeat:
+                heartbeat.update(phase="val_subset" if val_epoch_subset else "val_full", scenes_done=0)
             val_dir = exp.path("val")
             val_dir.mkdir(parents=True, exist_ok=True)
             partial = val_dir / ("epoch_%02d.partial.jsonl" % epoch)
@@ -1917,7 +2048,7 @@ def train_experiment(args, rows, split_map, split_data) -> Path:
                 model, val_rows, split_map, tile=exp.cfg["tile"], device=dev["device"],
                 eval_pacing=eval_pacing, telemetry=telemetry, throttle=thermal,
                 dice_mode=exp.cfg.get("dice_mode", "per_sample"), partial_path=partial,
-                log=exp.log, expected_scenes=n_val_split)
+                log=exp.log, expected_scenes=len(val_rows))
             real_s1_val.save_table(table, val_dir / ("epoch_%02d_scenes.npz" % epoch))
             summ = real_s1_val.summarize(table, n_boot=int(exp.cfg.get("val_bootstrap", 1000)),
                                          seed=int(args.seed))
@@ -2002,7 +2133,8 @@ def train_experiment(args, rows, split_map, split_data) -> Path:
         if telemetry is not None:
             telemetry.set_stage("checkpoint", epoch=epoch, global_step=global_step)
         exp.save_checkpoint(epoch, model, opt, sched, scaler, history,
-                            best_dice, best_epoch, is_best=improved)
+                            best_dice, best_epoch, is_best=improved,
+                            include_rng=getattr(args, "campaign_rng_checkpoint", False))
         if telemetry is not None:
             telemetry.mark_checkpoint(str(exp.ckpt_dir / "checkpoint_last.pt"))
         stage_sync("checkpoint", epoch, global_step)
@@ -2020,12 +2152,22 @@ def train_experiment(args, rows, split_map, split_data) -> Path:
                    row["train_dice_empty"], tdice, val_line, ep_s, lr_now,
                    "  * best" if improved else ""))
 
-        if args.patience and not args.tiny and patience >= args.patience:
-            exp.log("  early stopping at epoch %d (patience %d)" % (epoch, args.patience))
+        reload_flag = exp.path("INTENTIONAL_RELOAD")
+        if reload_flag.exists():
+            exp.log("  intentional reload after epoch %d (exit 88)" % epoch)
+            raise SystemExit(88)
+        min_epochs = int(getattr(args, "min_epochs_before_stop", 0) or 0)
+        if (args.patience and not args.tiny and epoch >= min_epochs
+                and patience >= args.patience):
+            exp.log("  early stopping at epoch %d (patience %d, min_epochs %d)"
+                    % (epoch, args.patience, min_epochs))
             break
 
     if selection == "full_val":
-        return _finish_full_val(exp, args, dev, rep, history, t0, telemetry, monitor, safety)
+        return _finish_full_val(exp, args, dev, rep, history, t0, telemetry, monitor, safety,
+                                model=model,
+                                val_rows_all=val_rows_all if val_full_on_best else None,
+                                split_map=split_map, eval_pacing=eval_pacing)
 
     # --- best model: VAL threshold scan + predictions ---------------------------
     best_ck = exp.load_checkpoint("checkpoint_best.pt")
@@ -2074,15 +2216,38 @@ def train_experiment(args, rows, split_map, split_data) -> Path:
     return exp.dir
 
 
-def _finish_full_val(exp, args, dev, rep, history, t0, telemetry, monitor, safety) -> Path:
+def _finish_full_val(exp, args, dev, rep, history, t0, telemetry, monitor, safety, *,
+                     model=None, val_rows_all=None, split_map=None, eval_pacing=None) -> Path:
     """Final metrics for selection=full_val. The best epoch's full-VAL pass
     already ran on exactly the weights stored in checkpoint_best.pt, so no
-    re-evaluation (and no multi-GB val_predictions.pt) is needed; the
-    threshold is the VAL operating point of that pass. TEST is NOT touched."""
+    re-evaluation (and no multi-GB val_predictions.pt) is needed unless
+  ``--val-full-on-best`` requests a one-shot full split. TEST is NOT touched."""
     best_ck = exp.load_checkpoint("checkpoint_best.pt")
     best_epoch = int(best_ck["best_epoch"])
     summ = json.loads(exp.path("val", "epoch_%02d_summary.json" % best_epoch)
                       .read_text(encoding="utf-8"))
+    if (val_rows_all and split_map and eval_pacing and model is not None
+            and getattr(args, "val_full_on_best", False)):
+        if getattr(args, "_campaign_heartbeat", None):
+            args._campaign_heartbeat.update(phase="val_full", scenes_done=0)
+        model.load_state_dict(best_ck["model_state_dict"])
+        model.eval()
+        thermal = safety.check if safety is not None else None
+        table, _, val_s = full_val_evaluate(
+            model, val_rows_all, split_map, tile=exp.cfg["tile"], device=dev["device"],
+            eval_pacing=eval_pacing, telemetry=telemetry, throttle=thermal,
+            dice_mode=exp.cfg.get("dice_mode", "per_sample"), partial_path=None,
+            log=exp.log, expected_scenes=len(val_rows_all))
+        real_s1_val.save_table(table, exp.path("val", "best_full_val_scenes.npz"))
+        summ_full = real_s1_val.summarize(table, n_boot=int(exp.cfg.get("val_bootstrap", 1000)),
+                                          seed=int(args.seed))
+        summ_full.update({"epoch": best_epoch, "checkpoint_weights": "checkpoint_best",
+                          "val_seconds": round(val_s, 1), "protocol": "full_val_once_on_best"})
+        exp.path("val", "best_full_val_summary.json").write_text(
+            json.dumps(summ_full, indent=1), encoding="utf-8")
+        exp.log("val-full-on-best: %d scenes in %.0fs | %s"
+                % (summ_full["n_scenes"], val_s, real_s1_val.headline(summ_full)))
+        summ = summ_full
     _fig_training_curve(exp.dir, history)
     if telemetry is not None:
         exp.log("[RGB/END] " + temp_summary_line(telemetry)
@@ -2571,7 +2736,9 @@ def main() -> int:
     ap = argparse.ArgumentParser(description="resumable REAL_S1_V1 U-Net training")
     ap.add_argument("--device", choices=["auto", "cpu", "cuda"], default="auto",
                     help="force compute device (cpu avoids dGPU for stability)")
-    ap.add_argument("--experiment", required=True, help="id (dir experiments/real_s1/<id>/)")
+    ap.add_argument("--experiment", required=True, help="id (dir under experiments root)")
+    ap.add_argument("--experiments-root", default="",
+                    help="opt-in run root (e.g. experiments/runs); default experiments/real_s1")
     ap.add_argument("--tiny", action="store_true",
                     help="tiny overfit gate: 16 scenes / 25 epochs / 256 crops")
     ap.add_argument("--diagnostic-one-batch", action="store_true",
@@ -2608,6 +2775,8 @@ def main() -> int:
     ap.add_argument("--base-features", type=int, default=32)
     ap.add_argument("--seed", type=int, default=42)
     ap.add_argument("--patience", type=int, default=6, help="0 = disabled (tiny always full)")
+    ap.add_argument("--min-epochs-before-stop", type=int, default=0,
+                    help="early stop only after this epoch number (0 = off)")
     ap.add_argument("--workers", type=int, default=0)
     ap.add_argument("--crops", type=int, default=16, help="crops per image per epoch")
     ap.add_argument("--tile", type=int, default=256)
@@ -2686,6 +2855,25 @@ def main() -> int:
                     help="A2: dark-window index JSON from build_real_s1_hard_negative_index.py")
     ap.add_argument("--hard-negative-fraction", type=float, default=0.0,
                     help="A2: probability a TRAIN look-alike crop is drawn from a dark window")
+    ap.add_argument("--worker-seed-fix", action="store_true",
+                    help="v2: per-DataLoader-worker RNG for crop sampling (default off)")
+    ap.add_argument("--require-resume", action="store_true",
+                    help="v2: exit if --resume but no checkpoint_last.pt exists")
+    ap.add_argument("--val-epoch-subset", type=int, default=0,
+                    help="v2 option C: fixed stratified VAL subset per epoch (0=off)")
+    ap.add_argument("--val-epoch-subset-file", default="",
+                    help="path to saved VAL subset list (default: <exp>/val_epoch_subset.json)")
+    ap.add_argument("--val-full-on-best", action="store_true",
+                    help="v2 option C: one full-split VAL pass on checkpoint_best at end")
+    ap.add_argument("--scene-norm", choices=["", "median"], default="",
+                    help="v2 R2: per-scene median norm (recorded in config; train wiring pending)")
+    ap.add_argument("--campaign-v2", action="store_true", help="opt-in lock, STOP/DONE and heartbeat")
+    ap.add_argument("--campaign-rng-checkpoint", action="store_true",
+                    help="campaign: save/restore Python/NumPy/Torch RNG in checkpoints")
+    ap.add_argument("--strict-oom", action="store_true",
+                    help="campaign: exit on OOM instead of skipping microbatches")
+    from ml.data.real.retrain_sampling import add_sampling_flags
+    add_sampling_flags(ap)
     args = ap.parse_args()
 
     if args.cuda_launch_blocking:
@@ -2718,8 +2906,18 @@ def main() -> int:
                     emergency_stop_c=args.thermal_emergency_c)  # refuse looser limits early
     except ValueError as exc:
         raise SystemExit("gpu safety: %s" % exc)
+    campaign_lock = campaign_heartbeat = None
+    if getattr(args, "experiments_root", ""):
+        set_experiments_dir(Path(args.experiments_root))
+    if args.campaign_v2:
+        from ml.training.retrain_runtime import JobLock, Heartbeat
+        campaign_lock = JobLock(Path("experiments/real_s1") / ".retrain_v2_gpu.lock", args.experiment).acquire()
+        campaign_heartbeat = Heartbeat(EXPERIMENTS_DIR / args.experiment).start()
+        args._campaign_heartbeat = campaign_heartbeat
     try:
         train_experiment(args, rows, split_map, split_data)
+        if args.campaign_v2:
+            (EXPERIMENTS_DIR / args.experiment / "DONE").write_text(datetime.now(timezone.utc).isoformat())
         return 0
     except ThermalEmergency as exc:
         msg = "THERMAL EMERGENCY STOP (%s); exit %d -> supervisor cools down and resumes" \
@@ -2735,6 +2933,11 @@ def main() -> int:
     except Exception as exc:  # noqa: BLE001 -- sidecar then propagate
         write_crash_sidecar(args.experiment, exc, traceback.format_exc())
         raise
+    finally:
+        if campaign_heartbeat:
+            campaign_heartbeat.close()
+        if campaign_lock:
+            campaign_lock.release()
 
 
 if __name__ == "__main__":

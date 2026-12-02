@@ -47,12 +47,53 @@ const DeltaBadge: React.FC<DeltaBadgeProps> = ({ delta }) => {
   );
 };
 
+type LiveDashStatus = {
+  state?: string;
+  experiment?: string;
+  track?: string;
+  pacing?: string;
+  campaign?: {
+    gate_pass?: boolean | null;
+    eval?: {
+      M1?: { selected?: { dice?: number; iou?: number } };
+      M3?: { selected?: { lookalike?: number; no_oil?: number } };
+      M4?: { oil_vs_lookalike?: { point?: number } };
+      elapsed_s?: number;
+    };
+    runs?: { id: string; started: boolean }[];
+  };
+};
+
 export const ModelIntelligencePage: React.FC = () => {
   const [mlCard, setMlCard] = useState<any>(null);
   const [mlValidation, setMlValidation] = useState<any>(null);
   const [realS1Track, setRealS1Track] = useState<any>(null);
+  const [liveDash, setLiveDash] = useState<LiveDashStatus | null>(null);
+  const [dashReachable, setDashReachable] = useState(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    const poll = async () => {
+      try {
+        const r = await fetch('http://127.0.0.1:8765/api/status', { cache: 'no-store' });
+        const d = (await r.json()) as LiveDashStatus;
+        if (!cancelled) {
+          setLiveDash(d);
+          setDashReachable(true);
+        }
+      } catch {
+        if (!cancelled) setDashReachable(false);
+      }
+    };
+    poll();
+    const id = setInterval(poll, 5000);
+    return () => {
+      cancelled = true;
+      clearInterval(id);
+    };
+  }, []);
 
   useEffect(() => {
     const load = async () => {
@@ -104,12 +145,20 @@ export const ModelIntelligencePage: React.FC = () => {
 
   const cleanIou = robustness.find((r: any) => r.condition === 'clean' || r.condition === 'Clean')?.iou ?? 0;
 
+  const camp = liveDash?.campaign;
+  const m1 = camp?.eval?.M1?.selected;
+  const m3 = camp?.eval?.M3?.selected;
+  const m4p = camp?.eval?.M4?.oil_vs_lookalike?.point;
+  const runsStarted = camp?.runs?.filter((r) => r.started).length ?? 0;
+  const gateLabel =
+    camp?.gate_pass === true ? 'PASS' : camp?.gate_pass === false ? 'FAIL' : dashReachable ? 'pending' : 'offline';
+
   return (
     <div className="space-y-12">
       <div className="rounded-2xl border border-cyan-800/50 bg-mx-bg/80 overflow-hidden">
         <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-2 border-b border-mx-border/60">
           <span className="text-[10px] font-mono uppercase tracking-widest text-cyan-400">
-            Live training — MARINeX dashboard (read-only)
+            REAL_S1 live — post-audit preflight / training (read-only)
           </span>
           <a
             href="http://127.0.0.1:8765/"
@@ -120,14 +169,61 @@ export const ModelIntelligencePage: React.FC = () => {
             Open http://127.0.0.1:8765/
           </a>
         </div>
+        {dashReachable && liveDash && (
+          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2 p-3 border-b border-mx-border/40 bg-mx-panel/40">
+            <div className="px-2 py-1">
+              <span className="text-[9px] font-mono uppercase text-mx-muted block">State</span>
+              <span className="text-sm font-mono font-bold text-mx-text">{liveDash.state ?? '—'}</span>
+            </div>
+            <div className="px-2 py-1">
+              <span className="text-[9px] font-mono uppercase text-mx-muted block">Sanity gate</span>
+              <span
+                className={`text-sm font-mono font-bold ${
+                  gateLabel === 'FAIL' ? 'text-rose-400' : gateLabel === 'PASS' ? 'text-emerald-400' : 'text-mx-text'
+                }`}
+              >
+                {gateLabel}
+              </span>
+            </div>
+            <div className="px-2 py-1">
+              <span className="text-[9px] font-mono uppercase text-mx-muted block">M1 dice @0.92</span>
+              <span className="text-sm font-mono text-mx-text">{m1?.dice != null ? m1.dice.toFixed(4) : '—'}</span>
+            </div>
+            <div className="px-2 py-1">
+              <span className="text-[9px] font-mono uppercase text-mx-muted block">M3 look / no-oil</span>
+              <span className="text-sm font-mono text-mx-text">
+                {m3?.lookalike != null ? m3.lookalike.toFixed(3) : '—'} /{' '}
+                {m3?.no_oil != null ? m3.no_oil.toFixed(3) : '—'}
+              </span>
+            </div>
+            <div className="px-2 py-1">
+              <span className="text-[9px] font-mono uppercase text-mx-muted block">M4 oil vs look</span>
+              <span className="text-sm font-mono text-mx-text">{m4p != null ? m4p.toFixed(3) : '—'}</span>
+            </div>
+            <div className="px-2 py-1">
+              <span className="text-[9px] font-mono uppercase text-mx-muted block">Experiments R0–R5</span>
+              <span className="text-sm font-mono text-mx-text">{runsStarted} / 6 (30 ep max · patience 6)</span>
+            </div>
+          </div>
+        )}
         <iframe
-          title="SOS VV live training dashboard"
+          title="REAL_S1 retrain v2 live dashboard"
           src="http://127.0.0.1:8765/"
           className="w-full border-0 bg-white"
-          style={{ height: '720px' }}
+          style={{ height: '820px' }}
         />
         <p className="px-4 py-2 text-[10px] text-mx-muted font-mono">
-          If empty, run: <code className="text-mx-text">powershell -File scripts\start_sos_vv_dashboard.ps1</code>
+          {dashReachable ? (
+            <>
+              <span className="text-mx-text">{liveDash?.experiment}</span>
+              {liveDash?.pacing ? ` · ${liveDash.pacing}` : ''}
+            </>
+          ) : (
+            <>
+              Dashboard offline — run:{' '}
+              <code className="text-mx-text">powershell -File scripts\start_retrain_v2_dashboard.ps1</code>
+            </>
+          )}
         </p>
       </div>
 

@@ -201,8 +201,13 @@ class RealS1Dataset(Dataset):
         hard_negative_fraction: float = 0.0,
         hard_negative_origins: Optional[Dict[str, List[Tuple[int, int]]]] = None,
         brightness_db: float = 0.0,
+        worker_seed_fix: bool = False,
+        sampling_tables: Optional[dict] = None,
     ):
         self.brightness_db = float(brightness_db)
+        self.sampling_tables = sampling_tables
+        if sampling_tables is not None and set(splits) != {"TRAIN"}:
+            raise ValueError("weighted sampling is TRAIN-only")
         if not np.isfinite(self.brightness_db) or not 0 <= self.brightness_db <= 3:
             raise ValueError("brightness_db must be finite and between 0 and 3")
         if self.brightness_db and (not augment or set(splits) != {"TRAIN"}):
@@ -221,6 +226,10 @@ class RealS1Dataset(Dataset):
         self.hard_negative_fraction = float(hard_negative_fraction)
         self.hard_negative_origins = dict(hard_negative_origins or {})
         self.rng = np.random.RandomState(seed)
+        self.worker_seed_fix = bool(worker_seed_fix)
+        self._epoch = 0
+        self._base_seed = int(seed)
+        self._worker_crop_rng: Optional[np.random.RandomState] = None
         self.split_map = split_map or {}
         self.cache_max = cache_max
         self.cache_dir = Path(cache_dir) if cache_dir else None
@@ -262,6 +271,28 @@ class RealS1Dataset(Dataset):
         # this host; positive windows are computed lazily per item on first use.
         if self.positive_fraction > 0.0 and not skip_pre and len(self.items) <= 256:
             self._precompute_positive_origins()
+
+    def set_epoch(self, epoch: int) -> None:
+        self._epoch = int(epoch)
+        self._refresh_worker_crop_rng()
+
+    def _refresh_worker_crop_rng(self) -> None:
+        """One RandomState per worker per epoch (reused across crops in that epoch)."""
+        if not self.worker_seed_fix:
+            self._worker_crop_rng = None
+            return
+        import torch.utils.data as tud
+        wi = tud.get_worker_info()
+        wid = wi.id if wi is not None else 0
+        self._worker_crop_rng = np.random.RandomState(
+            self._base_seed + wid * 1_000_003 + self._epoch * 10_007)
+
+    def _crop_rng(self) -> np.random.RandomState:
+        if not self.worker_seed_fix:
+            return self.rng
+        if self._worker_crop_rng is None:
+            self._refresh_worker_crop_rng()
+        return self._worker_crop_rng
 
     def __len__(self) -> int:
         return len(self.items) * self.crops_per_image
@@ -350,26 +381,40 @@ class RealS1Dataset(Dataset):
     def __getitem__(self, index: int) -> Tuple[torch.Tensor, torch.Tensor, Dict[str, Any]]:
         item = self.items[index % len(self.items)]
         img, mask = self._get_pair(item)
-        self._ensure_positive_origins(item, mask)
+        if self.sampling_tables is None:
+            self._ensure_positive_origins(item, mask)
         h, w = img.shape[:2]
         y, x = 0, 0
         draw = "full_image"
-        if h > self.tile or w > self.tile:
+        blob_crop = False
+        if self.sampling_tables is not None:
+            from .retrain_sampling import choose_crop
+            sc = self.sampling_tables["scenes"][item["sample_id"]]
+            picked, draw = choose_crop(
+                self._crop_rng(), positive=sc["positive"], hard_negative=sc["hard_negative"],
+                uniform=sc["uniform"], positive_fraction=self.positive_fraction,
+                hard_negative_fraction=self.hard_negative_fraction, height=h, width=w,
+                tile=self.tile, hardneg_weight=self.sampling_tables["hardneg_weight"], weighted=True)
+            y, x = picked[:2]
+            blob_crop = bool(picked[3])
+            if int((mask[y:y+self.tile, x:x+self.tile] > 0).sum()) != picked[2]:
+                raise ValueError("measured crop table disagrees with TRAIN mask")
+        elif h > self.tile or w > self.tile:
             hn = (self.hard_negative_origins.get(item["sample_id"])
                   if self.hard_negative_fraction > 0.0 else None)
+            crng = self._crop_rng()
             if (self.positive_fraction > 0.0 and item["pos_origins"]
-                    and self.rng.rand() < self.positive_fraction):
-                y, x = item["pos_origins"][
-                    int(self.rng.randint(len(item["pos_origins"])))]
+                    and crng.rand() < self.positive_fraction):
+                y, x = item["pos_origins"][int(crng.randint(len(item["pos_origins"])))]
                 draw = "positive_window"
-            elif hn and self.rng.rand() < self.hard_negative_fraction:
-                y, x = hn[int(self.rng.randint(len(hn)))]
+            elif hn and crng.rand() < self.hard_negative_fraction:
+                y, x = hn[int(crng.randint(len(hn)))]
                 y = min(max(0, int(y)), max(0, h - self.tile))
                 x = min(max(0, int(x)), max(0, w - self.tile))
                 draw = "hard_negative"
             else:
-                y = int(self.rng.randint(0, max(1, h - self.tile + 1)))
-                x = int(self.rng.randint(0, max(1, w - self.tile + 1)))
+                y = int(crng.randint(0, max(1, h - self.tile + 1)))
+                x = int(crng.randint(0, max(1, w - self.tile + 1)))
                 draw = "uniform"
         tile_img = img[y:y + self.tile, x:x + self.tile]
         tile_mask = mask[y:y + self.tile, x:x + self.tile]
@@ -377,6 +422,8 @@ class RealS1Dataset(Dataset):
             tile_img, tile_mask = self._augment(tile_img, tile_mask)
         img_t, mask_t, meta = self._to_tensors(tile_img, tile_mask, item)
         meta["draw"] = draw
+        if self.sampling_tables is not None:
+            meta["zero_overlap_blob_crop"] = blob_crop
         return img_t, mask_t, meta
 
     def _augment(self, img: np.ndarray, mask: np.ndarray) -> Tuple[np.ndarray, np.ndarray]:

@@ -1,0 +1,11 @@
+# REAL_S1 retrain campaign v2 — training budget (per v2_R* run).
+# Campaign sequence: R0–R5 (six experiments); each run trains up to max_epochs with early stopping.
+max_epochs: 30
+early_stopping_patience: 6
+campaign_runs:
+  - R0
+  - R1
+  - R2
+  - R3
+  - R4
+  - R5

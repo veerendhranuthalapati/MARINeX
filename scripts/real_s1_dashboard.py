@@ -27,6 +27,13 @@ ROOT = Path(__file__).resolve().parents[1]
 RUNS = ROOT / "experiments" / "real_s1"
 SOS_VV_DIR = ROOT / "experiments" / "ml_v2" / "sos_vv_baseline_seed42"
 TELEMETRY_STALE_S = 60.0
+sys.path.insert(0, str(ROOT))
+from ml.training.retrain_v2_config import load_retrain_v2_budget  # noqa: E402
+
+_RETRAIN_V2_BUDGET = load_retrain_v2_budget()
+RETRAIN_V2_MAX_EPOCHS = int(_RETRAIN_V2_BUDGET["max_epochs"])
+RETRAIN_V2_PATIENCE = int(_RETRAIN_V2_BUDGET["early_stopping_patience"])
+RETRAIN_V2_PLAN = tuple(_RETRAIN_V2_BUDGET["campaign_runs"])
 
 
 def pid_alive(pid: int) -> bool:
@@ -292,6 +299,34 @@ def blob_feas_out_dir() -> Path:
     return Path.home() / "marinex_data" / "_blob_feas"
 
 
+def retrain_v2_out_dir() -> Path:
+    root = os.environ.get("MARINEX_DATA_ROOT", "").strip()
+    if root:
+        return Path(root).expanduser().resolve() / "_retrain_v2"
+    return Path.home() / "marinex_data" / "_retrain_v2"
+
+
+def latest_v2_experiment() -> str | None:
+    """Most active v2_* run under experiments/real_s1 (not v2_ref_* eval dirs on disk)."""
+    cands = [p for p in RUNS.iterdir() if p.is_dir() and p.name.startswith("v2_")
+             and p.name not in ("v2_ref_a2", "v2_ref_slow")]
+    if not cands:
+        return None
+
+    def score(p: Path) -> float:
+        s = 0.0
+        for rel in ("logs/gpu_health.jsonl", "logs/training.log", "config.yaml"):
+            f = p / rel
+            if f.exists():
+                s = max(s, f.stat().st_mtime)
+        return s
+
+    best = max(cands, key=score)
+    if score(best) <= 0:
+        return None
+    return best.name
+
+
 def count_csv_data_rows(path: Path) -> int:
     if not path.is_file():
         return 0
@@ -354,6 +389,437 @@ def blob_feas_job_card() -> dict:
         "worker_pid": lock_pid,
         "worker_alive": alive,
         "tail": tail,
+    }
+
+
+_RE_EVAL = re.compile(r"eval (\d+)/(\d+)")
+RETRAIN_V2_REPORT = ROOT / "reports" / "retrain_campaign_2026-11-29.md"
+
+
+def _parse_sanity_gate_log(log_path: Path) -> dict | None:
+    if not log_path.is_file():
+        return None
+    text = log_path.read_text(encoding="utf-8", errors="replace")
+    obj = None
+    i = 0
+    while True:
+        start = text.find("{", i)
+        if start < 0:
+            break
+        depth, end = 0, start
+        for j, ch in enumerate(text[start:], start):
+            if ch == "{":
+                depth += 1
+            elif ch == "}":
+                depth -= 1
+                if depth == 0:
+                    end = j + 1
+                    break
+        if end <= start:
+            break
+        chunk = text[start:end]
+        try:
+            parsed = json.loads(chunk)
+            if isinstance(parsed, dict) and parsed.get("a2") is not None:
+                obj = parsed
+        except json.JSONDecodeError:
+            pass
+        i = end
+    verdict = None
+    for marker in ("sanity gate FAILED", "sanity gate PASSED"):
+        if marker in text:
+            verdict = marker.split()[-1].lower()
+    if isinstance(obj, dict) and isinstance(obj.get("a2"), dict):
+        if obj["a2"].get("pass") is True:
+            verdict = "passed"
+        elif obj["a2"].get("pass") is False and verdict != "passed":
+            verdict = "failed"
+    if obj is None and verdict is None:
+        return None
+    out = dict(obj or {})
+    if verdict:
+        out["verdict"] = verdict
+    return out
+
+
+def retrain_v2_campaign_meta() -> dict:
+    """Eval JSON, gate verdict, planned runs R0–R5, report excerpt."""
+    d = retrain_v2_out_dir()
+    eval_path = d / "v2_ref_a2" / "eval_v2.json"
+    eval_data = _read_json(eval_path) or {}
+    gate = _parse_sanity_gate_log(d / "sanity_gate.log") or {}
+    gate_pass = None
+    if isinstance(gate.get("a2"), dict):
+        gate_pass = bool(gate["a2"].get("pass"))
+    elif gate.get("verdict") == "passed":
+        gate_pass = True
+    elif gate.get("verdict") == "failed":
+        gate_pass = False
+    runs = []
+    for tag in RETRAIN_V2_PLAN:
+        exp_id = "v2_%s" % tag
+        exp_dir = RUNS / exp_id
+        hist = exp_dir / "history.csv"
+        tp = read_pid(exp_dir / "logs" / "train.pid")
+        runs.append({
+            "id": exp_id,
+            "started": (exp_dir / "config.yaml").is_file(),
+            "training_alive": pid_alive(tp or 0),
+            "epochs_done": max(0, count_csv_data_rows(hist)) if hist.is_file() else 0,
+            "has_best": (exp_dir / "checkpoints" / "checkpoint_best.pt").is_file(),
+        })
+    report_excerpt = ""
+    if RETRAIN_V2_REPORT.is_file():
+        report_excerpt = "\n".join(
+            RETRAIN_V2_REPORT.read_text(encoding="utf-8", errors="replace").splitlines()[:28]
+        )
+    try:
+        import shutil
+        disk_gb = shutil.disk_usage(d).free / (1024 ** 3)
+    except OSError:
+        disk_gb = None
+    dash_pid = read_pid(d / "dashboard.pid")
+    wd_pid = read_pid(d / "watchdog.pid")
+    wd_state = _read_json(d / "watchdog_state.json") or {}
+    return {
+        "eval_path": str(eval_path),
+        "eval": eval_data,
+        "gate": gate,
+        "gate_pass": gate_pass,
+        "gate_note": (
+            "Sanity gate uses global VAL Dice/IoU @ report threshold (see M1 global_at_report_thr in eval JSON)."
+        ) if gate_pass is False and not (eval_data.get("M1") or {}).get("global_at_report_thr") else (
+            "Gate FAIL — agent/watchdog alerted; training blocked until resolved."
+        ) if gate_pass is False else "",
+        "runs": runs,
+        "training_started": any(r["started"] for r in runs),
+        "report_path": str(RETRAIN_V2_REPORT),
+        "report_excerpt": report_excerpt,
+        "dashboard_pid": dash_pid,
+        "dashboard_alive": pid_alive(dash_pid or 0),
+        "watchdog_pid": wd_pid,
+        "watchdog_alive": pid_alive(wd_pid or 0),
+        "watchdog": wd_state,
+        "disk_free_gb": round(disk_gb, 2) if disk_gb is not None else None,
+    }
+
+
+def retrain_v2_sanity_card() -> dict:
+    """Phase 0 sanity gate (full VAL re-eval for harness)."""
+    d = retrain_v2_out_dir()
+    log_path = d / "sanity_gate.log"
+    pid = read_pid(d / "sanity_gate.pid")
+    alive = pid_alive(pid) if pid else False
+    tail = tail_lines(log_path, 40)
+    progress, total = None, 386
+    for ln in reversed(tail):
+        m = _RE_EVAL.search(ln)
+        if m:
+            progress, total = int(m.group(1)), int(m.group(2))
+            break
+    eval_path = d / "v2_ref_a2" / "eval_v2.json"
+    eval_done = eval_path.is_file()
+    gate = _parse_sanity_gate_log(log_path) or {}
+    gate_pass = gate.get("a2", {}).get("pass") if isinstance(gate.get("a2"), dict) else None
+    if gate_pass is None and gate.get("verdict") == "failed":
+        gate_pass = False
+    if gate_pass is None and gate.get("verdict") == "passed":
+        gate_pass = True
+    if gate_pass is None and any("sanity gate FAILED" in ln for ln in tail):
+        gate_pass = False
+    finished = eval_done or any("sanity gate" in ln for ln in tail)
+    if eval_done and progress is None:
+        progress, total = 386, 386
+    if alive:
+        status = "running"
+    elif finished:
+        status = "completed"
+    else:
+        status = "idle"
+    rel = str(log_path)
+    try:
+        rel = str(log_path.relative_to(ROOT))
+    except ValueError:
+        pass
+    stage = "eval harness M1–M4"
+    if finished and gate_pass is True:
+        stage += " · gate PASS"
+    elif finished and gate_pass is False:
+        stage += " · gate FAIL (harness)"
+    elif finished:
+        stage += " · eval done"
+    return {
+        "name": "Retrain v2 · sanity gate (a2 VAL)",
+        "log_path": rel,
+        "stage": stage,
+        "progress": progress,
+        "total": total,
+        "status": status,
+        "worker_pid": pid,
+        "worker_alive": alive,
+        "tail": tail[-12:],
+        "eval_done": eval_done,
+        "gate_passed": gate_pass is True,
+        "gate_failed": gate_pass is False,
+        "gate_pass": gate_pass,
+    }
+
+
+def fmt_seconds(s: float | None) -> str:
+    if s is None or not math.isfinite(s):
+        return "–"
+    s = int(round(s))
+    h, rem = divmod(s, 3600)
+    m, sec = divmod(rem, 60)
+    if h:
+        return "%dh %dm" % (h, m)
+    if m:
+        return "%dm %ds" % (m, sec)
+    return "%ds" % sec
+
+
+def _fmt_metric(x, d=4):
+    if x is None or x == "":
+        return "–"
+    try:
+        return ("%%.%df" % d) % float(x)
+    except (TypeError, ValueError):
+        return str(x)
+
+
+def _marinex_data_root() -> Path:
+    r = os.environ.get("MARINEX_DATA_ROOT", "").strip()
+    return Path(r).expanduser() if r else Path.home() / "marinex_data"
+
+
+def post_audit_campaign_card() -> dict | None:
+    """Dec 2026 conditional C0/C1 campaign: preflight, a2 completion, optional runs/."""
+    pf_path = ROOT / "reports/post_audit_training/preflight_results.json"
+    if not pf_path.is_file():
+        return None
+    try:
+        pf = json.loads(pf_path.read_text(encoding="utf-8"))
+    except json.JSONDecodeError:
+        return None
+    gates = pf.get("gates") or {}
+    g03 = gates.get("G03_eval_provenance_resume") or gates.get("G03") or {}
+    progress, total = None, 386
+    miss = g03.get("missing_object_thresholds")
+    if miss is not None:
+        progress = max(0, int(total) - int(miss))
+    lock_path = ROOT / "experiments/real_s1/.retrain_v2_gpu.lock"
+    pid, alive, job = 0, False, ""
+    if lock_path.is_file():
+        try:
+            lock = json.loads(lock_path.read_text(encoding="utf-8"))
+            pid = int(lock.get("pid") or 0)
+            job = str(lock.get("job") or "")
+            alive = pid_alive(pid)
+        except (json.JSONDecodeError, ValueError, TypeError):
+            pass
+    comp_log = _marinex_data_root() / "_audit_2026-12-02/a2_v3/complete_094_v2.log"
+    tail = tail_lines(comp_log, 200) if comp_log.is_file() else []
+    for ln in reversed(tail):
+        m = re.search(r"complete object metrics (\d+)/(\d+)", ln)
+        if m:
+            progress, total = int(m.group(1)), int(m.group(2))
+            break
+    c0 = ROOT / "experiments/runs/2026-12-02_control_pw_auto_seed42"
+    train_pid = 0
+    train_alive = False
+    tpf = c0 / "logs" / "train.pid"
+    if tpf.is_file():
+        try:
+            train_pid = int(tpf.read_text(encoding="utf-8").strip())
+            train_alive = pid_alive(train_pid)
+        except ValueError:
+            pass
+    hb = c0 / "heartbeat.json"
+    if hb.is_file():
+        try:
+            hb_j = json.loads(hb.read_text(encoding="utf-8"))
+            if train_pid <= 0:
+                train_pid = int(hb_j.get("pid") or 0)
+            train_alive = train_alive or pid_alive(train_pid)
+        except (json.JSONDecodeError, ValueError, TypeError):
+            pass
+    if train_alive:
+        stage = "C0 training · 2026-12-02_control_pw_auto_seed42"
+        status = "running"
+        worker_pid, worker_alive = train_pid, True
+    elif alive and "retrain_eval" in job.lower():
+        stage = "Preflight · a2 v3 object metrics (0.94)"
+        status = "running"
+        worker_pid, worker_alive = pid, True
+    else:
+        stage = str(pf.get("campaign_state") or "PREFLIGHT_INCOMPLETE")
+        status = "idle"
+        worker_pid, worker_alive = 0, False
+    rel_log = str(comp_log)
+    try:
+        rel_log = str(comp_log.relative_to(ROOT))
+    except ValueError:
+        pass
+    return {
+        "name": "Post-audit training (C0/C1)",
+        "log_path": rel_log,
+        "stage": stage,
+        "progress": progress,
+        "total": total,
+        "status": status,
+        "worker_pid": worker_pid,
+        "worker_alive": worker_alive,
+        "tail": tail[-12:],
+        "preflight_pass": pf.get("all_required_passed"),
+        "training_launched": bool(pf.get("training_launched")),
+        "c0_run": str(c0.relative_to(ROOT)),
+    }
+
+
+def status_retrain_v2(experiment: str = "") -> dict:
+    """Campaign v2: live training via ``status()`` when v2_* exists, else sanity-gate phase."""
+    exp = (experiment or latest_v2_experiment() or "").strip()
+    sanity = retrain_v2_sanity_card()
+    post_audit = post_audit_campaign_card()
+    campaign = retrain_v2_campaign_meta()
+    if post_audit is not None:
+        campaign = {
+            **campaign,
+            "post_audit": post_audit,
+            "gate_pass": post_audit.get("preflight_pass"),
+            "gate_note": "C0 blocked until all_required_passed (post_audit_training/preflight_results.json)",
+        }
+    if exp and (RUNS / exp / "config.yaml").exists():
+        body = status(exp)
+        body["track"] = "retrain_v2"
+        if post_audit and post_audit.get("worker_alive"):
+            body["experiment"] = post_audit.get("stage", "post-audit")
+            body["state"] = (
+                "TRAINING" if "C0 training" in str(post_audit.get("stage")) else "PREFLIGHT"
+            )
+            if post_audit.get("progress") is not None:
+                body["step_in_epoch"] = post_audit.get("progress")
+                body["steps_per_epoch"] = post_audit.get("total")
+        else:
+            body["experiment"] = "retrain_v2 · %s" % exp
+        if sanity.get("worker_alive") and body.get("state") == "IDLE":
+            body["state"] = "VALIDATING"
+        jobs = list(body.get("jobs") or [])
+        if post_audit:
+            jobs.insert(0, post_audit)
+        jobs.insert(0 if not post_audit else 1, sanity)
+        body["jobs"] = jobs
+        body["early_stop_patience"] = int(
+            (body.get("preflight") or {}).get("early_stopping_patience") or RETRAIN_V2_PATIENCE
+        )
+        body["campaign_runs_total"] = len(RETRAIN_V2_PLAN)
+        body["retrain_v2"] = {"phase": "train", "sanity": sanity, "active_run": exp, "campaign": campaign}
+        body["campaign"] = campaign
+        return body
+
+    now = time.time()
+    live = live_gpu()
+    log_tail = sanity.get("tail") or []
+    progress = sanity.get("progress")
+    total = sanity.get("total") or 386
+    alive = bool(sanity.get("worker_alive"))
+    pa_alive = bool(post_audit and post_audit.get("worker_alive"))
+    ev = campaign.get("eval") or {}
+    elapsed = ev.get("elapsed_s")
+    if pa_alive and post_audit.get("stage", "").startswith("C0 training"):
+        state = "TRAINING"
+    elif pa_alive:
+        state = "PREFLIGHT"
+    elif alive:
+        state = "VALIDATING"
+    elif sanity.get("gate_failed"):
+        state = "GATE_FAILED"
+    elif sanity.get("gate_passed"):
+        state = "COMPLETED"
+    elif sanity.get("eval_done"):
+        state = "EVAL_DONE"
+    else:
+        state = "IDLE"
+    rate = None
+    global _BLOB_FEAS_RATE  # noqa: PLW0603 — reuse ring buffer for scene eval speed
+    if _BLOB_FEAS_RATE["n"] and progress and progress > _BLOB_FEAS_RATE["n"]:
+        rate = (progress - _BLOB_FEAS_RATE["n"]) / max(now - _BLOB_FEAS_RATE["t"], 1e-6)
+    if post_audit and post_audit.get("progress") is not None:
+        progress = post_audit.get("progress")
+        total = post_audit.get("total") or total
+    if progress:
+        _BLOB_FEAS_RATE["t"] = now
+        _BLOB_FEAS_RATE["n"] = progress
+    eta = (total - progress) / rate if rate and progress and progress < total else None
+    phase_label = "Phase 0 · pre-train"
+    if post_audit and post_audit.get("worker_alive"):
+        phase_label = post_audit.get("stage", phase_label)
+    elif campaign.get("training_started"):
+        phase_label = "Phase 1+ · training"
+    elif sanity.get("eval_done"):
+        phase_label = "Phase 0 · eval complete"
+    gate = campaign.get("gate") or {}
+    a2g = gate.get("a2") if isinstance(gate.get("a2"), dict) else {}
+    m1 = (ev.get("M1") or {}).get("selected") or {}
+
+    return {
+        "experiment": "retrain_v2 · %s" % phase_label,
+        "track": "retrain_v2",
+        "now": now,
+        "state": state,
+        "telemetry_age_s": 0.0 if live else None,
+        "train_pid": sanity.get("worker_pid"),
+        "train_alive": alive,
+        "supervisor_pid": None,
+        "supervisor_alive": False,
+        "epochs_total": RETRAIN_V2_MAX_EPOCHS,
+        "early_stop_patience": RETRAIN_V2_PATIENCE,
+        "campaign_runs_total": len(RETRAIN_V2_PLAN),
+        "steps_per_epoch": total,
+        "epoch": None,
+        "step_in_epoch": progress,
+        "steps_per_sec": rate,
+        "scenes_per_min": rate * 60.0 if rate else None,
+        "eta_epoch_train_s": eta,
+        "last": live,
+        "series": [],
+        "pause_samples_in_window": 0,
+        "thermal_log": [],
+        "pacing": (
+            "retrain v2 · max %d epochs · early stop patience %d · R0–R5 not started"
+            % (RETRAIN_V2_MAX_EPOCHS, RETRAIN_V2_PATIENCE)
+            + (" · blocked on sanity gate" if sanity.get("gate_failed") else " · sanity gate must pass before v2_R0")
+        ),
+        "history": [],
+        "log_tail": log_tail,
+        "supervisor_tail": [
+            "sanity PID %s %s" % (sanity.get("worker_pid"), "alive" if alive else "not running"),
+            "gate pass: %s · eval_done: %s" % (sanity.get("gate_pass"), sanity.get("eval_done")),
+            "harness M1 @0.92: dice=%s iou=%s (target dice %s iou %s)" % (
+                _fmt_metric(m1.get("dice")),
+                _fmt_metric(m1.get("iou")),
+                a2g.get("target", {}).get("dice"),
+                a2g.get("target", {}).get("iou"),
+            ),
+            "VAL eval wall: %s" % (fmt_seconds(elapsed) if elapsed else "—"),
+            "output: %s" % campaign.get("eval_path", ""),
+            "report: %s" % campaign.get("report_path", ""),
+            "disk free: %s GB" % campaign.get("disk_free_gb"),
+            campaign.get("gate_note") or "",
+        ],
+        "live": live,
+        "live_series": list(_LIVE["series"]),
+        "jobs": ([post_audit, sanity] if post_audit else [sanity]),
+        "checkpoints": {},
+        "preflight": _preflight_with_post_audit(),
+        "safety": _safety(),
+        "campaign": campaign,
+        "retrain_v2": {
+            "phase": "sanity_gate" if not campaign.get("training_started") else "train",
+            "sanity": sanity,
+            "active_run": None,
+            "campaign": campaign,
+        },
     }
 
 
@@ -765,6 +1231,17 @@ def _preflight_summary() -> dict:
         return {"ready": False}
 
 
+def _preflight_with_post_audit() -> dict:
+    out = dict(_preflight_summary())
+    pap = ROOT / "reports/post_audit_training/preflight_results.json"
+    if pap.is_file():
+        try:
+            out["post_audit_results"] = json.loads(pap.read_text(encoding="utf-8"))
+        except json.JSONDecodeError:
+            out["post_audit_results"] = {"parse_error": True}
+    return out
+
+
 def _safety() -> dict:
     """Display-only copy of configs/gpu_safety.yaml (the trainer enforces it)."""
     try:
@@ -811,20 +1288,21 @@ svg text{fill:var(--mut);font-size:10px}.two{display:grid;grid-template-columns:
 <header><div><h1 id="exp">MARINeX training</h1><div class="sub" id="upd">connecting…</div></div>
 <div class="pill" id="pill" style="background:#667085">…</div></header>
 <div class="grid">
- <div class="card"><div class="k">Epoch</div><div class="v" id="ep">–</div></div>
- <div class="card"><div class="k">Step in epoch</div><div class="v" id="st">–</div><div class="bar"><i id="stbar"></i></div></div>
+ <div class="card"><div class="k" id="ep_lbl">Epoch</div><div class="v" id="ep">–</div></div>
+ <div class="card"><div class="k" id="st_lbl">Step in epoch</div><div class="v" id="st">–</div><div class="bar"><i id="stbar"></i></div></div>
  <div class="card"><div class="k">GPU temperature</div><div class="v" id="temp">–</div><div class="sub" id="tempsub"></div></div>
  <div class="card"><div class="k">GPU util / power</div><div class="v" id="util">–</div><div class="sub" id="vram"></div></div>
  <div class="card"><div class="k">Speed</div><div class="v" id="rate">–</div><div class="sub" id="eta"></div></div>
- <div class="card"><div class="k">Run progress</div><div class="v" id="runp">–</div><div class="bar"><i id="runbar"></i></div></div>
- <div class="card"><div class="k">Best checkpoint</div><div class="v" id="bestep" style="font-size:16px">–</div><div class="sub" id="bestsub"></div></div>
+ <div class="card"><div class="k" id="runp_lbl">Run progress</div><div class="v" id="runp">–</div><div class="bar"><i id="runbar"></i></div></div>
+ <div class="card"><div class="k" id="best_lbl">Best checkpoint</div><div class="v" id="bestep" style="font-size:16px">–</div><div class="sub" id="bestsub"></div></div>
 </div>
 <div id="jobcards"></div>
+<div id="campaign" class="card" style="margin-bottom:12px;display:none"></div>
 <div class="card" style="margin-bottom:12px"><h2 id="charttitle">GPU · last 60 min</h2>
  <div class="legend"><span><b style="background:var(--temp)"></b>temp °C</span><span><b style="background:var(--util)"></b>util %</span>
  <span><b style="background:var(--bad)"></b>pause / resume thresholds</span><span>shaded = validation · hatched = cooling pause</span></div>
  <svg id="chart" viewBox="0 0 1000 220" width="100%" height="220" preserveAspectRatio="none"></svg></div>
-<div class="card" style="margin-bottom:12px"><h2>Epochs</h2><div class="scroll"><table id="hist"><tr><td>no completed epochs yet</td></tr></table></div></div>
+<div class="card" style="margin-bottom:12px"><h2 id="hist_title">Epochs</h2><div class="scroll"><table id="hist"><tr><td>no completed epochs yet</td></tr></table></div></div>
 <div class="two">
  <div class="card"><h2>training.log</h2><pre id="log"></pre></div>
  <div class="card"><h2>Supervisor / process</h2><pre id="sup"></pre></div>
@@ -833,7 +1311,8 @@ svg text{fill:var(--mut);font-size:10px}.two{display:grid;grid-template-columns:
 const COL={RUNNING:'var(--ok)',VALIDATING:'var(--info)',PAUSED_THERMAL:'var(--warn)',CHECKPOINTING:'var(--info)',
 STALLED:'var(--bad)',FAILED:'var(--bad)',THERMAL_LATCH:'var(--bad)',RESUMING:'var(--warn)',COMPLETED:'var(--ok)',EARLY_STOPPED:'var(--ok)',
 MEASURING:'var(--info)',IDLE:'#667085',TRAINING:'var(--ok)',COOLING:'var(--warn)',WAITING_COOLDOWN:'var(--warn)',
-CHILD_EXIT_RECOVER:'var(--warn)',DONE:'var(--ok)',EXTRACTING:'var(--info)',EVALUATING:'var(--info)',EVAL_PENDING:'var(--warn)'};
+CHILD_EXIT_RECOVER:'var(--warn)',DONE:'var(--ok)',EXTRACTING:'var(--info)',EVALUATING:'var(--info)',EVAL_PENDING:'var(--warn)',
+GATE_FAILED:'var(--bad)',EVAL_DONE:'var(--warn)'};
 const $=id=>document.getElementById(id);
 const fmtS=s=>{if(s==null||!isFinite(s))return'–';s=Math.round(s);const h=Math.floor(s/3600),m=Math.floor(s%3600/60);
 return h?`${h}h ${m}m`:m?`${m}m ${s%60}s`:`${s}s`};
@@ -870,36 +1349,82 @@ async function tick(){
  (d.jobs||[]).forEach(J=>{
   const el=document.createElement('div'); el.className='card'; el.style.marginBottom='12px';
   const pct=J.total&&J.progress!=null?(100*J.progress/J.total).toFixed(1)+'%':'0';
-  const sub=J.blobs_rows!=null?`blobs ${J.blobs_rows} rows · sanity ${J.sanity_ok===true?'OK':J.sanity_ok===false?'FAIL':'pending'} · eval json ${J.eval_summary?'yes':'no'}`:'';
+  let sub=J.blobs_rows!=null?`blobs ${J.blobs_rows} rows · sanity ${J.sanity_ok===true?'OK':J.sanity_ok===false?'FAIL':'pending'} · eval json ${J.eval_summary?'yes':'no'}`:'';
+  if(J.eval_done!=null)sub+=(sub?' · ':'')+`eval ${J.eval_done?'done':'pending'}`;
+  if(J.gate_pass===true)sub+=(sub?' · ':'')+'gate PASS';
+  else if(J.gate_pass===false)sub+=(sub?' · ':'')+'gate FAIL';
   el.innerHTML=`<h2>Background · ${J.name||'job'}</h2><div class="v" style="font-size:16px">${J.status||'?'} · ${J.stage||''}</div>
   <div class="bar"><i style="width:${pct}"></i></div>
   <div class="sub">${J.progress!=null&&J.total?J.progress+' / '+J.total:''}${sub?' · '+sub:''}</div>
   <pre style="max-height:120px">${(J.tail||[]).join('\\n')}</pre>`; jc.appendChild(el);});
+ const C=d.campaign, cp=$('campaign');
+ if(d.track==='retrain_v2'&&C){
+  cp.style.display='block';
+  const E=C.eval||{}, m1=(E.M1||{}).selected||{}, m2=(E.M2||{}).selected||{}, m3=(E.M3||{}).selected||{}, m4=E.M4||{};
+  const gate=C.gate_pass===true?'PASS':C.gate_pass===false?'FAIL':'pending';
+  const runs=(C.runs||[]).map(r=>`<tr><td>${r.id}</td><td>${r.started?'yes':'—'}</td><td>${r.training_alive?'training':'idle'}</td><td>${r.epochs_done||0}</td><td>${r.has_best?'ckpt':'—'}</td></tr>`).join('');
+  cp.innerHTML=`<h2>Retrain v2 campaign</h2>
+  <div class="grid" style="margin-bottom:8px">
+   <div class="card" style="padding:8px"><div class="k">Sanity gate</div><div class="v" style="font-size:18px;color:${gate==='PASS'?'var(--ok)':gate==='FAIL'?'var(--bad)':'var(--mut)'}">${gate}</div></div>
+   <div class="card" style="padding:8px"><div class="k">M1 Dice / IoU @0.92</div><div class="v" style="font-size:18px">${f(m1.dice,4)} / ${f(m1.iou,4)}</div></div>
+   <div class="card" style="padding:8px"><div class="k">M2 FP ratio</div><div class="v" style="font-size:18px">${f(m2.pooled_fp_ratio,4)}</div></div>
+   <div class="card" style="padding:8px"><div class="k">M3 look / no-oil</div><div class="v" style="font-size:16px">${f(m3.lookalike,3)} / ${f(m3.no_oil,3)}</div></div>
+   <div class="card" style="padding:8px"><div class="k">M4 oil vs look</div><div class="v" style="font-size:18px">${f(m4.oil_vs_lookalike&&m4.oil_vs_lookalike.point,3)}</div></div>
+   <div class="card" style="padding:8px"><div class="k">VAL wall time</div><div class="v" style="font-size:18px">${E.elapsed_s!=null?Math.round(E.elapsed_s/60)+' min':'–'}</div></div>
+  </div>
+  ${C.gate_note?`<div class="sub" style="margin-bottom:8px">${C.gate_note}</div>`:''}
+  <div class="scroll"><table><tr><th>run</th><th>started</th><th>status</th><th>epochs</th><th>ckpt</th></tr>${runs}</table></div>
+  <h2 style="margin-top:12px">Report excerpt</h2><pre style="max-height:160px">${(C.report_excerpt||'(no report)').replace(/</g,'&lt;')}</pre>`;
+ }else{cp.style.display='none';cp.innerHTML='';}
+ const trk=d.track==='retrain_v2';
+ const DEFAULT_LBL={ep:'Epoch',st:'Step in epoch',runp:'Run progress',best:'Best checkpoint',hist:'Epochs'};
+  const RV2_LBL={ep:'Campaign phase',st:'VAL scenes',runp:'Training progress',best:'Sanity / reference',hist:'Training history'};
+ const lbl=trk?RV2_LBL:DEFAULT_LBL;
+ $('ep_lbl').textContent=lbl.ep;$('st_lbl').textContent=lbl.st;$('runp_lbl').textContent=lbl.runp;
+ $('best_lbl').textContent=lbl.best;$('hist_title').textContent=lbl.hist;
  const B=d.checkpoints||{}; const bm=B.best_metrics||{};
+ if(trk&&!d.retrain_v2?.active_run){
+  const gp=d.campaign?.gate_pass;
+  $('bestep').textContent=gp===true?'gate PASS':gp===false?'gate FAIL (harness)':(d.campaign?.eval?'eval saved':'–');
+  const m1=(d.campaign?.eval?.M1||{}).selected||{};
+  $('bestsub').textContent='a2 @0.92 · M1 dice '+(m1.dice!=null?(+m1.dice).toFixed(4):'–')+' · training not started';
+ }else{
  $('bestep').textContent=bm.epoch!=null?('epoch '+bm.epoch+(bm.val_dice!=null?' · val dice '+(+bm.val_dice).toFixed(4):'')):'–';
  $('bestsub').textContent=(B.resume_available?'resume OK · ':'')+(B.files&&B.files['checkpoint_best.pt']?('best mtime '+new Date(B.files['checkpoint_best.pt'].mtime*1000).toLocaleString()):'');
+ }
  $('charttitle').textContent=useLive?'GPU · live (nvidia-smi) · since this page opened':'GPU · last 60 min';
  if(useLive){$('pill').textContent=d.state==='MEASURING'?'MEASURING':d.state;
   $('pill').style.background=COL[d.state]||'#667085';
   document.title=`${$('pill').textContent} · ${L.temp!=null?L.temp+'°C · ':''}MARINeX`}
- $('ep').textContent=d.track==='blob_feas'?(d.state==='EXTRACTING'?'extract':d.state==='EVALUATING'?'eval':'phase'):(d.epoch?`${d.epoch} / ${d.epochs_total||'?'}`:'–');
+ if(d.track==='blob_feas'){$('ep').textContent=d.state==='EXTRACTING'?'extract':d.state==='EVALUATING'?'eval':'phase';}
+ else if(trk&&!d.retrain_v2?.active_run){
+  if(d.state==='GATE_FAILED')$('ep').textContent='Phase 0 · blocked';
+  else if(d.state==='VALIDATING')$('ep').textContent='Phase 0 · sanity eval';
+  else if(d.state==='EVAL_DONE'||(d.retrain_v2?.sanity||{}).eval_done)$('ep').textContent='Phase 0 · eval done';
+  else $('ep').textContent='Phase 0 · pre-train';
+ }else if(trk&&d.retrain_v2?.active_run&&d.epoch!=null)$('ep').textContent=`${d.epoch} / ${d.epochs_total||'?'}`;
+ else $('ep').textContent=d.epoch!=null&&d.epoch!==''?`${d.epoch} / ${d.epochs_total||'?'}`:'–';
  const sp=d.steps_per_epoch,si=d.step_in_epoch;
  $('st').textContent=si!=null?`${si} / ${sp}`:'–';$('stbar').style.width=si!=null&&sp?(100*si/sp).toFixed(1)+'%':'0';
  $('temp').textContent=L.temp!=null?`${L.temp} °C`:'–';$('temp').style.color=L.temp>=PAUSE?'var(--bad)':L.temp>=PAUSE-4?'var(--warn)':'';
  $('tempsub').textContent=`pause ≥${PAUSE} · resume ≤${RESUME} · ${d.pause_samples_in_window} cooling samples in window`;
  $('util').textContent=L.util!=null?`${L.util}% · ${L.power!=null?Math.round(L.power)+' W':'–'}`:'–';
  $('vram').textContent=L.vram!=null?`VRAM ${L.vram}/${L.vram_total} MiB · clk ${L.sm_clock||'–'} · fan ${L.fan||'n/a'} · ${L.stage||d.state}`:'';
- const spm=d.track==='blob_feas'?(d.scenes_per_min||(d.steps_per_sec?d.steps_per_sec*60:null)):(d.steps_per_sec?d.steps_per_sec*60:null);
- $('rate').textContent=spm!=null?(`${spm.toFixed(1)} `+(d.track==='blob_feas'?'scenes/min':'steps/min')):'–';
+ const spm=d.track==='blob_feas'||d.track==='retrain_v2'?(d.scenes_per_min||(d.steps_per_sec?d.steps_per_sec*60:null)):(d.steps_per_sec?d.steps_per_sec*60:null);
+ $('rate').textContent=spm!=null?(`${spm.toFixed(1)} `+(d.track==='blob_feas'||d.track==='retrain_v2'?'scenes/min':'steps/min')):'–';
  let eta='';
  if(d.eta_epoch_train_s)eta=`train ~${fmtS(d.eta_epoch_train_s)} then VAL`;
  if(d.track==='sos_vv'&&d.eta_epoch_wall_s)eta+=(eta?' · ':'')+`wall ~${fmtS(d.eta_epoch_wall_s)} (avg epoch)`;
- if(!eta)eta=d.state==='VALIDATING'?'validating (386 scenes)…':((d.state==='PAUSED_THERMAL'||d.state==='COOLING')?'thermal pause…':'');
+ if(!eta)eta=d.state==='VALIDATING'?'validating (386 scenes)…':(d.state==='GATE_FAILED'?'blocked on harness gate':((d.state==='PAUSED_THERMAL'||d.state==='COOLING')?'thermal pause…':''));
  $('eta').textContent=eta;
- const doneEp=d.history.length,tot=d.epochs_total||0,frac=tot?(doneEp+(si&&sp?si/sp:0))/tot:0;
- $('runp').textContent=`${doneEp} / ${tot||'?'} epochs`;$('runbar').style.width=(100*frac).toFixed(1)+'%';
+ let doneEp=d.history.length,tot=d.epochs_total||0,frac=tot?(doneEp+(si&&sp?si/sp:0))/tot:0;
+ const pat=trk?(d.early_stop_patience??6):null;
+ $('runp').textContent=`${doneEp} / ${tot||'?'} epochs`+(pat!=null?` · patience ${pat}`:'');
+ $('runbar').style.width=(100*frac).toFixed(1)+'%';
  chart(useLive?d.live_series:d.series,d.now);
- if(d.history.length){const cols=['epoch','train_loss','train_dice','val_loss','val_dice','val_iou','val_precision','val_recall','epoch_seconds','gpu_temp_c'];
+ if(trk&&!d.history.length){
+  $('hist').innerHTML='<tr><td>No v2_R0–R5 training yet — blocked on sanity harness (see campaign panel).</td></tr>';
+ }else if(d.history.length){const cols=['epoch','train_loss','train_dice','val_loss','val_dice','val_iou','val_precision','val_recall','epoch_seconds','gpu_temp_c'];
   let h='<tr>'+cols.map(c=>`<th>${c}</th>`).join('')+'</tr>';
   for(const r of d.history)h+='<tr>'+cols.map(c=>`<td>${c==='epoch'?r[c]:c==='epoch_seconds'?fmtS(+r[c]):c==='gpu_temp_c'?(r[c]||'–'):f(r[c],4)}</td>`).join('')+'</tr>';
   $('hist').innerHTML=h}
@@ -924,7 +1449,14 @@ def make_handler(status_fn):
             if self.path.split("?")[0] == "/api/status":
                 try:
                     body = json.dumps(status_fn(), default=str).encode()
-                    self._send(200, body, "application/json")
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Cache-Control", "no-store")
+                    self.send_header("Access-Control-Allow-Origin", "*")
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
+                    return
                 except Exception as exc:  # noqa: BLE001
                     self._send(500, json.dumps({"error": str(exc)}).encode(), "application/json")
             elif self.path in ("/", "/index.html"):
@@ -939,14 +1471,18 @@ def make_handler(status_fn):
 
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    ap.add_argument("--track", choices=("real_s1", "sos_vv", "blob_feas"), default="real_s1",
-                    help="real_s1 (default), sos_vv Phase 0.9, or blob_feas (_blob_feas)")
+    ap.add_argument("--track", choices=("real_s1", "sos_vv", "blob_feas", "retrain_v2"), default="real_s1",
+                    help="real_s1 (default), sos_vv, blob_feas, or retrain_v2 campaign")
     ap.add_argument("--experiment", default="", help="run id (default: most recently active)")
     ap.add_argument("--port", type=int, default=8765)
     args = ap.parse_args()
     if args.track == "blob_feas":
         label = "blob_feasibility"
         status_fn = status_blob_feas
+    elif args.track == "retrain_v2":
+        exp = args.experiment.strip()
+        label = "retrain_v2" + ((" · " + exp) if exp else "")
+        status_fn = lambda: status_retrain_v2(exp)  # noqa: E731
     elif args.track == "sos_vv":
         if not SOS_VV_DIR.is_dir():
             raise SystemExit("no SOS run at %s" % SOS_VV_DIR)

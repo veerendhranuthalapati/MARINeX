@@ -397,14 +397,13 @@ def test_thermal_guard_pauses_until_cool_and_restores_stage():
     assert mod.make_safety_watcher(ns, tel, logs.append, "cpu") is None   # no GPU work
     from dataclasses import replace
 
-    import ml.utils.gpu_safety as _gs
-
-    _orig_lp = _gs.load_policy
-    _gs.load_policy = lambda *a, **k: replace(_orig_lp(*a, **k), resume_stable_s=0.0)
-    pol = _gs.load_policy()
-    temps = iter([70.0, pol.pause_c + 1, pol.pause_c, pol.resume_c])
+    _orig_lp = mod.load_policy
+    mod.load_policy = lambda *a, **k: replace(_orig_lp(*a, **k), resume_stable_s=0.0)
+    pol = mod.load_policy()
+    temps = iter([70.0, pol.pause_c + 1, pol.pause_c, pol.resume_c, pol.resume_c])
     guard = mod.make_safety_watcher(ns, tel, logs.append, "cuda",
-                                    _reader=lambda: next(temps), _sleep=lambda s: None)
+                                    _reader=lambda: next(temps, pol.resume_c),
+                                    _sleep=lambda s: None)
     tel.set_stage("forward")
     guard.check()                                   # cool: returns immediately
     assert guard.pauses == 0
@@ -417,8 +416,9 @@ def test_thermal_guard_pauses_until_cool_and_restores_stage():
                                                    thermal_emergency_c=None), tel, logs.append, "cuda",
                                 _reader=lambda: 50.0)
     with pytest.raises(mod.ThermalEmergency):
-        hot = iter([pol.emergency_stop_c])
-        mod.make_safety_watcher(ns, tel, logs.append, "cuda", _reader=lambda: next(hot),
+        hot = iter([pol.emergency_stop_c, pol.emergency_stop_c])
+        mod.make_safety_watcher(ns, tel, logs.append, "cuda",
+                                _reader=lambda: next(hot, pol.emergency_stop_c),
                                 _sleep=lambda s: None).check()
 
 

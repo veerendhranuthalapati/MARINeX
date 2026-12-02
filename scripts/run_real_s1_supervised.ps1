@@ -1,4 +1,4 @@
-# Crash-resume supervisor for REAL_S1 training on this host.
+﻿# Crash-resume supervisor for REAL_S1 training on this host.
 # The host has a documented native-AV instability (docs/REAL_S1_CUDA_STABILITY_REPORT.md);
 # each training attempt resumes from checkpoints/checkpoint_last.pt (per-epoch, atomic)
 # or, if an epoch trained but its validation was interrupted, from checkpoint_preeval.pt.
@@ -24,7 +24,8 @@ param(
         "--workers", "0",
         "--train-cooldown-ms", "250", "--eval-cooldown-ms", "500"
     ),
-    [string[]]$ExtraArgs = @()
+    [string[]]$ExtraArgs = @(),
+    [switch]$CampaignV2
 )
 $root = Split-Path $PSScriptRoot -Parent
 Set-Location $root
@@ -33,6 +34,71 @@ $expDir = Join-Path $root "experiments\real_s1\$Experiment"
 $supLog = Join-Path $root "experiments\real_s1\${Experiment}_supervisor.log"
 $env:PYTHONFAULTHANDLER = "1"
 $ThermalExit = 3
+
+if ($CampaignV2) {
+    # Campaign-only hardening. Legacy entrypoints retain their original defaults.
+    $ErrorActionPreference = 'Stop'
+    New-Item -ItemType Directory -Force -Path $expDir | Out-Null
+    $supLog = Join-Path $expDir 'supervisor.log'
+    function CampaignLog([string]$message) {
+        $line = "$(Get-Date -Format o) $message"
+        Add-Content -LiteralPath $supLog -Value $line -Encoding UTF8
+        Write-Output $line
+    }
+    $manager = Join-Path $root 'scripts\retrain_v2_process.py'
+    $supLock = Join-Path $root "experiments\real_s1\.retrain_v2_supervisor_$Experiment.lock"
+    & $py $manager claim --path $supLock --pid $PID --job ($Experiment -replace '^v2_', '')
+    if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+    Add-Type -TypeDefinition 'using System; using System.Runtime.InteropServices; public static class CampaignAwake { [DllImport("kernel32.dll")] public static extern uint SetThreadExecutionState(uint flags); }'
+    if ([CampaignAwake]::SetThreadExecutionState([uint32]2147483649) -eq 0) { throw 'Keep-awake request failed' }
+    $statePath = Join-Path $expDir 'supervisor_state.json'
+    $attempts = 0
+    if (Test-Path $statePath) { $attempts = [int](Get-Content $statePath -Raw | ConvertFrom-Json).attempts }
+    CampaignLog "supervisor start pid=$PID max_attempts=3 backoff=120s; keep-awake active (lid sleep still applies)"
+    try {
+        while ($attempts -lt 3) {
+            if (Test-Path (Join-Path $expDir 'STOP')) { CampaignLog 'STOP present; no restart'; exit 85 }
+            if (Test-Path (Join-Path $expDir 'DONE')) { CampaignLog 'DONE present'; exit 0 }
+            $hasCheckpoint = (Test-Path (Join-Path $expDir 'checkpoints\checkpoint_last.pt')) -or (Test-Path (Join-Path $expDir 'checkpoints\checkpoint_preeval.pt'))
+            if ($attempts -gt 0 -and -not $hasCheckpoint) {
+                CampaignLog 'No checkpoint available after crash; refusing a fresh restart'; exit 86
+            }
+            $modeArgs = @()
+            if ($hasCheckpoint) { $modeArgs = @('--resume', '--require-resume') }
+            $attempts++
+            @{ pid=$PID; attempts=$attempts; start=(Get-Date).ToUniversalTime().ToString('o') } | ConvertTo-Json | Set-Content $statePath -Encoding UTF8
+            $attemptLog = Join-Path $expDir "attempt_$attempts.log"
+            $pidFile = Join-Path $expDir "attempt_$attempts.pid"
+            $specPath = Join-Path $expDir "attempt_$attempts.spawn.json"
+            $command = @($py, '-u', (Join-Path $root 'scripts\real_s1_train.py'), '--experiment', $Experiment, '--campaign-v2') + $modeArgs + $TrainArgs + $ExtraArgs
+            @{ command=$command; log=$attemptLog; pid_file=$pidFile } | ConvertTo-Json -Depth 5 | Set-Content $specPath -Encoding UTF8
+            CampaignLog "attempt=$attempts command=$($command -join ' ')"
+            & $py $manager spawn --spec $specPath
+            if ($LASTEXITCODE -ne 0) { CampaignLog 'detached launch failed'; exit $LASTEXITCODE }
+            $childId = [int](Get-Content $pidFile -Raw)
+            $childId | Set-Content (Join-Path $root "experiments\real_s1\${Experiment}_train.pid") -Encoding ascii
+            $child = Get-Process -Id $childId -ErrorAction SilentlyContinue
+            $rc = 1
+            if ($child) {
+                $null = $child.Handle
+                $child.WaitForExit()
+                if ($null -ne $child.ExitCode) { $rc = $child.ExitCode }
+            }
+            CampaignLog "attempt=$attempts trainer_pid=$childId exit=$rc"
+            if (Test-Path (Join-Path $expDir 'DONE')) { CampaignLog 'training complete'; exit 0 }
+            if (Test-Path (Join-Path $expDir 'STOP')) { CampaignLog 'STOP acknowledged'; exit 85 }
+            if ($rc -eq 73) { CampaignLog 'GPU lock held; refusing duplicate'; exit 73 }
+            if ($rc -eq 0) { CampaignLog 'clean exit without DONE; inspection required'; exit 2 }
+            if ($attempts -lt 3) {
+                CampaignLog 'crash; backoff 120s; next attempt requires a checkpoint'
+                Start-Sleep -Seconds 120
+            }
+        }
+        CampaignLog 'maximum 3 attempts reached'; exit 1
+    } finally {
+        [void][CampaignAwake]::SetThreadExecutionState([uint32]2147483648)
+    }
+}
 
 function Log([string]$m) {
     $line = "$(Get-Date -Format s) $m"
