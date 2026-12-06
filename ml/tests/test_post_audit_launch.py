@@ -68,6 +68,16 @@ def test_launch_refused_when_preflight_false(repo):
     assert not v.allowed
 
 
+def test_c0_blocked_on_STOP(repo):
+    run = repo / "experiments/runs/2026-12-02_control_pw_auto_seed42"
+    run.mkdir(parents=True)
+    (run / "STOP").write_text("stop", encoding="utf-8")
+    req = LaunchRequest("2026-12-02_control_pw_auto_seed42", Path("experiments/runs"), "C0")
+    v = validate_launch(req, repo_root=repo)
+    assert not v.allowed
+    assert any("STOP" in r for r in v.reasons)
+
+
 def test_c0_allowed(repo):
     req = LaunchRequest("2026-12-02_control_pw_auto_seed42", Path("experiments/runs"), "C0")
     v = validate_launch(req, repo_root=repo, pid_alive=lambda _p: False)
@@ -92,3 +102,24 @@ def test_c1_requires_c0_eval(repo):
     req = LaunchRequest("2026-12-02_pw30_seed42", Path("experiments/runs"), "C1")
     v = validate_launch(req, repo_root=repo, pid_alive=lambda _p: False)
     assert not v.allowed
+
+
+def test_malformed_gpu_lock_refused(repo):
+    lock = repo / "experiments/real_s1/.retrain_v2_gpu.lock"
+    lock.write_text("not-json", encoding="utf-8")
+    req = LaunchRequest("2026-12-02_control_pw_auto_seed42", Path("experiments/runs"), "C0")
+    v = validate_launch(req, repo_root=repo, pid_alive=lambda _p: False)
+    assert not v.allowed
+    assert any("GPU lock" in r for r in v.reasons)
+
+
+def test_spawn_revalidates_preflight(repo):
+    from ml.training import post_audit_campaign as pac
+
+    req = LaunchRequest("2026-12-02_control_pw_auto_seed42", Path("experiments/runs"), "C0")
+    bad = pac.LaunchVerdict(True, [])
+    pf = json.loads((repo / "reports/post_audit_training/preflight_results.json").read_text())
+    pf["all_required_passed"] = False
+    (repo / "reports/post_audit_training/preflight_results.json").write_text(json.dumps(pf), encoding="utf-8")
+    with pytest.raises(RuntimeError, match="revalidation"):
+        pac.spawn_training(req, repo, data_root=repo, verdict=bad)

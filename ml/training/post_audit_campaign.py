@@ -127,6 +127,17 @@ def validate_preflight_document(pf: dict, root: Path) -> List[str]:
             continue
         reasons.extend(validate_gate_evidence(g, gid, root))
     lh = pf.get("launch_hashes") or {}
+    if lh.get("tested_sources_sha256"):
+        from ml.training.post_audit_source_state import source_hashes
+        binding_path = root / "reports/post_audit_training/ml_tests_source_validation.json"
+        if not binding_path.is_file() or sha256_file(binding_path) != lh["tested_sources_sha256"]:
+            reasons.append("tested source validation record changed or missing")
+        else:
+            bound = _load_json(binding_path)
+            if bound.get("exit_code") != 0 or not bound.get("sources_unchanged_during_tests"):
+                reasons.append("ML source validation did not pass")
+            if bound.get("sources") != source_hashes(root):
+                reasons.append("source changed after the full ML test run")
     hash_files = (
         ("experiment_plan_sha256", PLAN_PATH),
         ("campaign_module_sha256", Path("ml/training/post_audit_campaign.py")),
@@ -195,6 +206,22 @@ def validate_launch(
     run_dir = (root / req.experiments_root / req.run_id)
     if (run_dir / "STOP").is_file() or (run_dir / "STOP_QUEUE").is_file():
         reasons.append("manual STOP for %s" % req.run_id)
+
+    from ml.training.post_audit_budget import budget_allows_training
+
+    ok_budget, ledger = budget_allows_training(root)
+    if not ok_budget:
+        if ledger.get("source") == "user_budget_waiver":
+            pass
+        elif ledger.get("source") == "codex_verification" and ledger.get("training_eligible") is False:
+            reasons.append(
+                "Codex time_budget_verification: training_eligible=false (preflight lower bound exceeded 8h)"
+            )
+        else:
+            reasons.append(
+                "campaign GPU wall budget exhausted or insufficient (ledger estimate remaining %.0fs)"
+                % float(ledger.get("remaining_total_s", 0))
+            )
 
     if req.phase == "C1":
         c0_id = "2026-12-02_control_pw_auto_seed42"
@@ -266,9 +293,12 @@ def spawn_training(
     data_root: Path,
     verdict: LaunchVerdict,
 ) -> dict:
+    root = repo_root.resolve()
+    fresh = validate_launch(req, repo_root=root)
+    if not fresh.allowed:
+        raise RuntimeError("launch revalidation refused: %s" % fresh.reasons)
     if not verdict.allowed:
         raise RuntimeError("refusing spawn: %s" % verdict.reasons)
-    root = repo_root.resolve()
     run_dir = root / req.experiments_root / req.run_id
     logs = run_dir / "logs"
     logs.mkdir(parents=True, exist_ok=True)
@@ -283,6 +313,7 @@ def spawn_training(
     env["PYTHONUNBUFFERED"] = "1"
     proc = detached(argv, log_path, cwd=str(root), env=env)
     (logs / "train.pid").write_text(str(proc.pid), encoding="ascii")
+    atomic_write_json(run_dir / "attempt_1.spawn.json", {"command": argv, "spawned_utc": utcnow()})
     state = {
         "phase": "%s_TRAINING" % req.phase,
         "run_id": req.run_id,

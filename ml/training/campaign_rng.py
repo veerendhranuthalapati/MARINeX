@@ -33,3 +33,15 @@ def restore_rng_state(st: Optional[Dict[str, Any]]) -> None:
         torch.set_rng_state(st["torch_cpu"])
     if "torch_cuda" in st and torch.cuda.is_available():
         torch.cuda.set_rng_state_all(st["torch_cuda"])
+
+
+def capture_dataset_rng(dataset) -> Dict[str, Any]:
+    """Local augmentation streams also survive an epoch-boundary restart (workers=0)."""
+    return {name: getattr(dataset, name).get_state()
+            for name in ("rng", "brightness_rng") if hasattr(dataset, name)}
+
+
+def restore_dataset_rng(dataset, state: Optional[Dict[str, Any]]) -> None:
+    if state:
+        for name, value in state.items():
+            getattr(dataset, name).set_state(value)

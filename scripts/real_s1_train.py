@@ -64,7 +64,7 @@ from ml.evaluation import real_s1_val
 from ml.evaluation.metrics import compute_pixel_metrics
 from ml.models.registry import build_model
 from ml.utils.gpu_safety import (THERMAL_EXIT_CODE, GpuSafetyWatcher, ThermalEmergency,
-                                 load_policy)
+                                 load_policy, read_gpu_temp_once)
 
 MANIFEST_CSV = Path("data/manifests/REAL_S1_V1.csv")
 SPLIT_JSON = Path("data/splits/real_s1_v1_split.json")
@@ -1088,6 +1088,60 @@ def dataset_report(rows, split_map, split_data: dict) -> dict:
 # --------------------------------------------------------------------------- #
 # Hardware sizing (requirement #2)
 # --------------------------------------------------------------------------- #
+def verify_approved_cuda_batch(
+    model,
+    tile: int,
+    device: str,
+    batch: int,
+    *,
+    min_free_mb: float = 500.0,
+) -> dict:
+    """One forward/backward at the approved batch; restore weights+RNG; record headroom."""
+    from ml.training.campaign_rng import capture_rng_state, restore_rng_state
+
+    if device == "cpu":
+        return {"batch": batch, "cuda_skipped": True, "free_mb_min": None}
+    pol = load_policy()
+    t0 = read_gpu_temp_once()
+    if t0 is None:
+        raise SystemExit("campaign_v2 batch verify refused: temperature unavailable")
+    if t0 >= pol.pause_c:
+        raise SystemExit(
+            "campaign_v2 batch verify refused: GPU %.0fC >= pause %.0fC" % (t0, pol.pause_c)
+        )
+    rng = capture_rng_state()
+    _pre = {k: v.detach().clone().to("cpu", copy=True) for k, v in model.state_dict().items()}
+    free0 = torch.cuda.mem_get_info()[0] / (1024 ** 2)
+    model.train()
+    try:
+        x = torch.randn(batch, 2, tile, tile, device=device)
+        y = torch.zeros(batch, 1, tile, tile, device=device)
+        opt = torch.optim.AdamW(model.parameters(), lr=1e-4)
+        opt.zero_grad(set_to_none=True)
+        loss = BCEWithDiceLoss()(model(x), y)
+        loss.backward()
+        opt.step()
+        torch.cuda.synchronize()
+        t1 = read_gpu_temp_once()
+        if t1 is None or t1 >= pol.pause_c:
+            raise ThermalEmergency("fixed-batch probe lost thermal headroom")
+        free1 = torch.cuda.mem_get_info()[0] / (1024 ** 2)
+        headroom = float(min(free0, free1))
+        if headroom < min_free_mb:
+            raise SystemExit(
+                "campaign_v2: CUDA free memory %.1f MiB < required %.1f MiB at batch %d"
+                % (headroom, min_free_mb, batch)
+            )
+        return {"batch": batch, "free_mb_headroom": round(headroom, 1), "min_required_mb": min_free_mb}
+    finally:
+        with torch.no_grad():
+            for k, v in model.state_dict().items():
+                v.copy_(_pre[k])
+        del _pre
+        restore_rng_state(rng)
+        torch.cuda.empty_cache()
+
+
 def measure_max_batch(model, tile: int, device: str, max_batch: int = 64,
                       trials: int = 2) -> int:
     """Largest per-step batch that completes forward+backward (CUDA only).
@@ -1098,6 +1152,9 @@ def measure_max_batch(model, tile: int, device: str, max_batch: int = 64,
     """
     if device == "cpu":
         return min(max_batch, 16)
+    from ml.training.campaign_rng import capture_rng_state, restore_rng_state
+
+    rng = capture_rng_state()
     _pre = {k: v.detach().clone().to("cpu", copy=True)
             for k, v in model.state_dict().items()}
     model.train()
@@ -1134,6 +1191,7 @@ def measure_max_batch(model, tile: int, device: str, max_batch: int = 64,
             for k, v in model.state_dict().items():
                 v.copy_(_pre[k])
         del _pre
+        restore_rng_state(rng)
 
 
 def resolve_batch_size(requested: int, measured_max: int, accum_override: int):
@@ -1273,6 +1331,9 @@ class Experiment:
         if include_rng:
             from ml.training.campaign_rng import capture_rng_state
             payload["campaign_rng_v1"] = capture_rng_state()
+            if getattr(self, "campaign_dataset", None) is not None:
+                from ml.training.campaign_rng import capture_dataset_rng
+                payload["dataset_rng_v1"] = capture_dataset_rng(self.campaign_dataset)
         return payload
 
     def save_checkpoint(self, epoch: int, model, opt, sched, scaler, history,
@@ -1290,7 +1351,8 @@ class Experiment:
                 best_tmp.replace(self._ckpt("checkpoint_best.pt"))
 
     def save_preeval(self, epoch: int, model, opt, sched, scaler, history,
-                     best_val_dice: float, best_epoch: int, train_stats: dict = None):
+                     best_val_dice: float, best_epoch: int, train_stats: dict = None,
+                     include_rng: bool = False):
         """Snapshot taken after an epoch's training, before its validation.
 
         Written to checkpoints/checkpoint_preeval.pt (atomic tmp+replace). If
@@ -1300,8 +1362,10 @@ class Experiment:
         measured train metrics so the history row is identical to an
         uninterrupted run. Never used for metrics itself.
         """
-        payload = self._payload(epoch, model, opt, sched, scaler, history,
-                                best_val_dice, best_epoch)
+        payload = self._payload(
+            epoch, model, opt, sched, scaler, history, best_val_dice, best_epoch,
+            include_rng=include_rng,
+        )
         if train_stats is not None:
             payload["train_stats"] = dict(train_stats)
         tmp = self._ckpt("checkpoint_preeval.pt.tmp")
@@ -1491,9 +1555,20 @@ def train_experiment(args, rows, split_map, split_data) -> Path:
     state = exp.state()
     if getattr(args, "campaign_v2", False) and state == "partial" and not args.resume:
         # A launch container may hold only this campaign's prelaunch evidence.
-        allowed = {"expected_sampling.json", "supervisor.log", "supervisor_state.json", "heartbeat.json"}
-        allowed.update("attempt_%d.%s" % (n, ext) for n in range(1, 4) for ext in ("log", "pid", "spawn.json"))
-        if not {p.name for p in exp.dir.iterdir()} <= allowed:
+        allowed = {
+            "expected_sampling.json",
+            "supervisor.log",
+            "supervisor_state.json",
+            "supervisor.pid",
+            "heartbeat.json",
+            "logs",
+            "failed_attempts",
+        }
+        import re
+        unexpected = [p.name for p in exp.dir.iterdir()
+                      if p.name not in allowed
+                      and not re.fullmatch(r"attempt_[1-9][0-9]*\.(?:log|pid|spawn\.json)", p.name)]
+        if unexpected:
             raise SystemExit("campaign container contains unexpected files; refusing overwrite")
         exp._campaign_container = True
         state = "empty"
@@ -1657,6 +1732,22 @@ def train_experiment(args, rows, split_map, split_data) -> Path:
     if not rep["gate_passed"]:
         raise SystemExit("dataset gates FAILED:\n  " + "\n  ".join(rep["failures"]))
 
+    if (
+        getattr(args, "campaign_v2", False)
+        and dev["device"] == "cuda"
+        and resume_ck is None
+        and not args.resume
+    ):
+        from ml.training.c0_thermal_qualification import require_supervisor_qualification
+
+        _train_py = Path(__file__).resolve()
+        require_supervisor_qualification(
+            exp.path("logs", "c0_thermal_qualification.json"),
+            expected_train_sha256=sha256_file(_train_py),
+            expected_attempt=int(os.environ["MARINEX_C0_ATTEMPT"]),
+            expected_supervisor=int(os.environ["MARINEX_C0_SUPERVISOR"]),
+        )
+
     torch.manual_seed(args.seed)
     model = build_model("unet", in_channels=2, num_classes=1,
                         base_features=exp.cfg["model"]["base_features"]).to(dev["device"])
@@ -1681,18 +1772,33 @@ def train_experiment(args, rows, split_map, split_data) -> Path:
 
     # --- batch sizing (fresh) vs preserved config (resume) ----------------------
     if state in ("absent", "empty") or (state == "partial" and args.new):
-        measured = measure_max_batch(model, exp.cfg["tile"], dev["device"],
-                                     max_batch=max(8, int(exp.cfg["batch_size"]) * 2))
-        per_step, accum = resolve_batch_size(int(exp.cfg["batch_size"]), measured,
-                                             int(exp.cfg["grad_accumulation"]))
-        with torch.no_grad():
-            for k, v in model.state_dict().items():
-                v.copy_(_pre_probe_weights[k])
-        del _pre_probe_weights
-        exp.cfg["batch_size"] = per_step
-        exp.cfg["grad_accumulation"] = accum
-        exp.cfg["effective_batch_size"] = per_step * accum
-        exp.write_config()
+        if getattr(args, "campaign_v2", False):
+            per_step = int(exp.cfg["batch_size"])
+            accum = int(exp.cfg["grad_accumulation"])
+            head = verify_approved_cuda_batch(
+                model, exp.cfg["tile"], dev["device"], per_step, min_free_mb=500.0,
+            )
+            with torch.no_grad():
+                for k, v in model.state_dict().items():
+                    v.copy_(_pre_probe_weights[k])
+            del _pre_probe_weights
+            exp.cfg["effective_batch_size"] = per_step * accum
+            exp.cfg.setdefault("retrain_v2", {})["cuda_batch_headroom"] = head
+            exp.write_config()
+            exp.log("campaign_v2 batch verify: %s" % json.dumps(head, sort_keys=True))
+        else:
+            measured = measure_max_batch(model, exp.cfg["tile"], dev["device"],
+                                         max_batch=max(8, int(exp.cfg["batch_size"]) * 2))
+            per_step, accum = resolve_batch_size(int(exp.cfg["batch_size"]), measured,
+                                                 int(exp.cfg["grad_accumulation"]))
+            with torch.no_grad():
+                for k, v in model.state_dict().items():
+                    v.copy_(_pre_probe_weights[k])
+            del _pre_probe_weights
+            exp.cfg["batch_size"] = per_step
+            exp.cfg["grad_accumulation"] = accum
+            exp.cfg["effective_batch_size"] = per_step * accum
+            exp.write_config()
     else:
         per_step = int(exp.cfg["batch_size"])
         accum = int(exp.cfg["grad_accumulation"])
@@ -1708,25 +1814,24 @@ def train_experiment(args, rows, split_map, split_data) -> Path:
     eval_pending = exp.eval_pending_checkpoint(resume_ck) if args.resume else None
     load_ck = eval_pending if eval_pending is not None else resume_ck
     if load_ck is not None:
-        done_epoch = int(load_ck["epoch"]) - (1 if eval_pending is not None else 0)
-        exp.reconcile_history(done_epoch)
-        model.load_state_dict(load_ck["model_state_dict"])
-        opt.load_state_dict(load_ck["optimizer_state_dict"])
-        if sched is not None and (sched_st := load_ck.get("scheduler_state_dict")):
-            sched.load_state_dict(sched_st)
-        if scaler_st := load_ck.get("scaler_state_dict"):
-            scaler.load_state_dict(scaler_st)
-        if getattr(args, "campaign_rng_checkpoint", False):
-            from ml.training.campaign_rng import restore_rng_state
-            restore_rng_state(load_ck.get("campaign_rng_v1"))
-        start_epoch = done_epoch + 1
-        best_dice = float(load_ck["best_val_dice"])
-        best_epoch = int(load_ck["best_epoch"])
-        exp.best_selection_key = load_ck.get("best_selection_key")
-        if selection == "full_val" and best_epoch > 0 and exp.best_selection_key is None:
-            raise SystemExit("full_val resume: checkpoint has no best_selection_key")
-        history = load_ck["history"]
-        patience = max(0, start_epoch - 1 - best_epoch)
+        from ml.training.post_audit_train_resume import apply_campaign_resume
+
+        rs = apply_campaign_resume(
+            load_ck,
+            model=model,
+            opt=opt,
+            sched=sched,
+            scaler=scaler,
+            exp=exp,
+            selection=selection,
+            campaign_rng_checkpoint=bool(getattr(args, "campaign_rng_checkpoint", False)),
+            eval_pending=eval_pending is not None,
+        )
+        start_epoch = rs["start_epoch"]
+        best_dice = rs["best_dice"]
+        best_epoch = rs["best_epoch"]
+        history = rs["history"]
+        patience = rs["patience"]
         exp.log("RESUMED at epoch %d (best val dice=%.4f @epoch %d)%s"
                 % (start_epoch, best_dice, best_epoch,
                    " -- training already done, re-running its VALIDATION from "
@@ -1795,6 +1900,7 @@ def train_experiment(args, rows, split_map, split_data) -> Path:
     if getattr(args, "worker_seed_fix", False):
         exp.cfg.setdefault("retrain_v2", {})["worker_seed_fix"] = True
         exp.write_config()
+
     if hn_origins:
         exp.log("A2 sampler: %d TRAIN look-alike images with %d dark windows; fraction=%.2f"
                 % (len(hn_origins), sum(len(v) for v in hn_origins.values()),
@@ -1810,10 +1916,40 @@ def train_experiment(args, rows, split_map, split_data) -> Path:
         ds, batch_size=per_step, shuffle=sampler is None, sampler=sampler, num_workers=args.workers,
         worker_init_fn=_worker_init_crop_rng if ds.worker_seed_fix and args.workers > 0 else None)
 
+    if getattr(args, "campaign_rng_checkpoint", False):
+        from ml.training.campaign_rng import restore_dataset_rng
+        exp.campaign_dataset = ds
+        if load_ck is not None:
+            restore_dataset_rng(ds, load_ck.get("dataset_rng_v1"))
+
+    if (
+        getattr(args, "campaign_v2", False)
+        and load_ck is None
+        and not args.resume
+        and not exp.has_last_checkpoint()
+    ):
+        exp.save_checkpoint(
+            0,
+            model,
+            opt,
+            sched,
+            scaler,
+            [],
+            -1.0,
+            0,
+            is_best=False,
+            include_rng=bool(getattr(args, "campaign_rng_checkpoint", False)),
+        )
+        exp.log(
+            "campaign_v2: epoch-0 init checkpoint_last.pt before first training optimizer step "
+            "(post batch-probe restore; campaign_rng=%s)"
+            % bool(getattr(args, "campaign_rng_checkpoint", False))
+        )
+
     if os.environ.get("MARINEX_CONSTRUCT_ONLY") == "1":
-        print("\n[CONSTRUCT_ONLY] dataset items=%d  collected_cache=%s  "
-              "loader workers=%d"
-              % (len(ds.items), ds._collect_cache, loader.num_workers), flush=True)
+        exp.log("[CONSTRUCT_ONLY] dataset items=%d loader workers=%d; no training updates"
+                % (len(ds.items), loader.num_workers))
+        exp.close()
         return exp.path("")
 
     if args.diagnostic_one_batch:
@@ -1921,12 +2057,18 @@ def train_experiment(args, rows, split_map, split_data) -> Path:
                                         global_step=global_step, batch=micro)
                 scaler.scale(loss).backward()
             except (torch.cuda.OutOfMemoryError, RuntimeError) as exc:  # noqa: BLE001
-                if isinstance(exc, RuntimeError) and "out of memory" not in str(exc).lower():
-                    raise
-                if getattr(args, "strict_oom", False):
-                    exp.save_checkpoint(max(epoch - 1, 0), model, opt, sched, scaler, history,
-                                        best_dice, best_epoch, is_best=False,
-                                        include_rng=getattr(args, "campaign_rng_checkpoint", False))
+                from ml.training.post_audit_train_resume import training_microbatch_oom
+
+                if training_microbatch_oom(exc, strict_oom=bool(getattr(args, "strict_oom", False))) == "strict_exit":
+                    payload = exp._payload(
+                        epoch, model, opt, sched, scaler, history, best_dice, best_epoch,
+                        include_rng=getattr(args, "campaign_rng_checkpoint", False),
+                    )
+                    payload["diagnostic"] = "strict_oom_mid_epoch_not_resumable"
+                    diag = exp._ckpt("checkpoint_strict_oom_diagnostic.pt.tmp")
+                    torch.save(payload, diag)
+                    diag.replace(exp._ckpt("checkpoint_strict_oom_diagnostic.pt"))
+                    exp.log("strict OOM: wrote checkpoint_strict_oom_diagnostic.pt (checkpoint_last unchanged)")
                     raise SystemExit(
                         "strict OOM at epoch %d micro=%d: %s" % (epoch, micro, exc))
                 torch.cuda.empty_cache()
@@ -2012,9 +2154,10 @@ def train_experiment(args, rows, split_map, split_data) -> Path:
             exp.path("logs").mkdir(parents=True, exist_ok=True)
             exp.path("logs", "sampling_epoch_%02d.json" % epoch).write_text(
                 json.dumps(sampling, indent=1), encoding="utf-8")
-            exp.save_preeval(epoch, model, opt, sched, scaler, history,
-                             best_dice, best_epoch,
-                             train_stats={"train_loss": tl, "train_iou": tiou,
+            exp.save_preeval(
+                epoch, model, opt, sched, scaler, history, best_dice, best_epoch,
+                include_rng=bool(getattr(args, "campaign_rng_checkpoint", False)),
+                train_stats={"train_loss": tl, "train_iou": tiou,
                                           "train_dice": tdice, "epoch_seconds": ep_s,
                                           "pos_px": pos_px, "tot_px": tot_px,
                                           "global_step": global_step,
@@ -2732,7 +2875,7 @@ def _run_one_batch_diagnostic(exp, ds, loader, model, loss_fn, opt, scaler,
     return diag_dir
 
 
-def main() -> int:
+def parse_args(argv=None):
     ap = argparse.ArgumentParser(description="resumable REAL_S1_V1 U-Net training")
     ap.add_argument("--device", choices=["auto", "cpu", "cuda"], default="auto",
                     help="force compute device (cpu avoids dGPU for stability)")
@@ -2874,7 +3017,11 @@ def main() -> int:
                     help="campaign: exit on OOM instead of skipping microbatches")
     from ml.data.real.retrain_sampling import add_sampling_flags
     add_sampling_flags(ap)
-    args = ap.parse_args()
+    return ap.parse_args(argv)
+
+
+def main() -> int:
+    args = parse_args()
 
     if args.cuda_launch_blocking:
         os.environ["CUDA_LAUNCH_BLOCKING"] = "1"
@@ -2916,7 +3063,7 @@ def main() -> int:
         args._campaign_heartbeat = campaign_heartbeat
     try:
         train_experiment(args, rows, split_map, split_data)
-        if args.campaign_v2:
+        if args.campaign_v2 and os.environ.get("MARINEX_CONSTRUCT_ONLY") != "1":
             (EXPERIMENTS_DIR / args.experiment / "DONE").write_text(datetime.now(timezone.utc).isoformat())
         return 0
     except ThermalEmergency as exc:

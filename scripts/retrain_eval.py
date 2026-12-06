@@ -620,6 +620,32 @@ def main():
         return
     if not args.experiment:
         raise SystemExit("--experiment required unless --sanity-gate")
+
+    if args.check_a2 or args.check_r1 or args.durable or args.complete_object_metrics:
+        from ml.training.post_audit_reference import (
+            A2_CHECKPOINT_SHA,
+            A2_EXPERIMENT_ID,
+            R1_CHECKPOINT_SHA,
+            R1_EXPERIMENT_ID,
+            verify_reference_checkpoint,
+        )
+        if args.check_a2:
+            if args.experiment != A2_EXPERIMENT_ID:
+                raise SystemExit(
+                    "reference a2 requires experiment %s, got %s" % (A2_EXPERIMENT_ID, args.experiment)
+                )
+            v = verify_reference_checkpoint(A2_EXPERIMENT_ID, A2_CHECKPOINT_SHA)
+            if not v.get("ok"):
+                raise SystemExit("a2 checkpoint identity failed: %s" % v)
+        if args.check_r1:
+            if args.experiment != R1_EXPERIMENT_ID:
+                raise SystemExit(
+                    "reference R1 requires experiment %s, got %s" % (R1_EXPERIMENT_ID, args.experiment)
+                )
+            v = verify_reference_checkpoint(R1_EXPERIMENT_ID, R1_CHECKPOINT_SHA)
+            if not v.get("ok"):
+                raise SystemExit("R1 checkpoint identity failed: %s" % v)
+
     od = Path(args.out) if args.out else None
     if args.complete_object_metrics:
         if not args.experiment or not args.per_scene:

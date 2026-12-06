@@ -167,9 +167,11 @@ def wait_temp_stable(
     *,
     threshold_c: Optional[float] = None,
     duration_s: Optional[float] = None,
+    max_wait_s: Optional[float] = None,
     log: Callable[[str], None] = print,
     reader: Optional[Callable[[], Optional[float]]] = None,
     events_path: Optional[Path] = None,
+    abort_check: Optional[Callable[[], Optional[str]]] = None,
 ) -> float:
     """
     Block until GPU temp stays <= threshold_c for duration_s (fails on stale readings).
@@ -180,8 +182,19 @@ def wait_temp_stable(
     read = reader or read_gpu_temp_once
     poll = max(1.0, policy.poll_interval_ms / 1000.0)
     stable_start: Optional[float] = None
-    log("[thermal] waiting for <= %.0fC stable for %.0fs before proceed" % (threshold, duration))
+    started = time.time()
+    cap = max_wait_s if max_wait_s is not None else (duration + policy.max_pause_s + 120.0)
+    log("[thermal] waiting for <= %.0fC stable for %.0fs before proceed (max_wait=%.0fs)"
+        % (threshold, duration, cap))
     while True:
+        if time.time() - started > cap:
+            raise ThermalEmergency(
+                "stability wait exceeded %.0fs (never held <=%.0fC for %.0fs)" % (cap, threshold, duration)
+            )
+        if abort_check is not None:
+            why = abort_check()
+            if why:
+                raise SystemExit(why)
         t = read()
         if t is None:
             stable_start = None

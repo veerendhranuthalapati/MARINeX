@@ -14,6 +14,7 @@ from sklearn.metrics import roc_auc_score
 from ml.evaluation.real_s1_val import THRESHOLDS as PIXEL_THRESHOLDS
 
 EVAL_PROTOCOL_VERSION = "retrain_eval_reviewed_v3_2026-12-02"
+OBJECT_COMPONENT_COUNTING_VERSION = "v2_overlap_scan_2026-12-03"
 BLOB_MIN_AREA = 10
 BOOT_SEED = 42
 BOOT_N = 1000
@@ -110,7 +111,26 @@ def _crop_roi(probs: np.ndarray, gt_pos: np.ndarray, gt_labels: np.ndarray, floo
     )
 
 
-def metrics_at_threshold_cached(
+def _overlap_blob_counts(
+    pred_labels: np.ndarray,
+    gt_pos: np.ndarray,
+    gt_labels: np.ndarray,
+    gt_ids: List[int],
+    pred_ids: List[int],
+) -> Tuple[int, int]:
+    """Count zero-overlap predicted blobs and GT components with any pred overlap."""
+    n_zero = 0
+    for pi in pred_ids:
+        if not np.any(gt_pos & (pred_labels == pi)):
+            n_zero += 1
+    n_hit = 0
+    for gi in gt_ids:
+        if np.any((pred_labels > 0) & (gt_labels == gi)):
+            n_hit += 1
+    return n_zero, n_hit
+
+
+def metrics_at_threshold_cached_reference(
     probs: np.ndarray,
     gt_pos: np.ndarray,
     gt_labels: np.ndarray,
@@ -118,6 +138,7 @@ def metrics_at_threshold_cached(
     gt_n: int,
     thr: float,
 ) -> dict:
+    """Legacy nested-component scan (equivalence reference only)."""
     pred_full = probs >= thr
     pred_pixels = int(pred_full.sum())
     tp_pixels = int((pred_full & gt_pos).sum())
@@ -127,7 +148,6 @@ def metrics_at_threshold_cached(
         n_pred = n_zero = 0
         n_hit = 0
     elif pred_pixels == total_px:
-        # Full-image positive mask: still run CC so min_area applies (e.g. 3×3 → zero blobs).
         _, pred_labels, stats, _ = cv2.connectedComponentsWithStats(pred_full.astype(np.uint8), connectivity=8)
         pred_ids = _blob_label_ids(pred_labels, stats, BLOB_MIN_AREA)
         n_pred = len(pred_ids)
@@ -154,6 +174,47 @@ def metrics_at_threshold_cached(
                 if (pred_labels == pi)[gpix].any():
                     n_hit += 1
                     break
+    return {
+        "pred_pixels": pred_pixels,
+        "tp_pixels": tp_pixels,
+        "pred_blobs_ge10": n_pred,
+        "zero_overlap_blobs": n_zero,
+        "gt_components_ge10": gt_n,
+        "gt_components_hit": n_hit,
+    }
+
+
+def metrics_at_threshold_cached(
+    probs: np.ndarray,
+    gt_pos: np.ndarray,
+    gt_labels: np.ndarray,
+    gt_ids: List[int],
+    gt_n: int,
+    thr: float,
+) -> dict:
+    pred_full = probs >= thr
+    pred_pixels = int(pred_full.sum())
+    tp_pixels = int((pred_full & gt_pos).sum())
+    n_pred, n_zero, n_hit = 0, 0, 0
+    total_px = int(probs.size)
+    if pred_pixels == 0:
+        n_pred = n_zero = 0
+        n_hit = 0
+    elif pred_pixels == total_px:
+        _, pred_labels, stats, _ = cv2.connectedComponentsWithStats(pred_full.astype(np.uint8), connectivity=8)
+        pred_ids = _blob_label_ids(pred_labels, stats, BLOB_MIN_AREA)
+        n_pred = len(pred_ids)
+        n_zero, n_hit = _overlap_blob_counts(pred_labels, gt_pos, gt_labels, gt_ids, pred_ids)
+    else:
+        roi_floor = float(thr) if thr > 0 else 0.0
+        pred_crop, gt_crop, gt_l_crop, _roi = _crop_roi(probs, gt_pos, gt_labels, floor=roi_floor)
+        pred = pred_crop >= thr
+        gt_sub = gt_l_crop
+        gt_ids_sub = [gi for gi in gt_ids if (gt_sub == gi).any()] if gt_ids else []
+        _, pred_labels, stats, _ = cv2.connectedComponentsWithStats(pred.astype(np.uint8), connectivity=8)
+        pred_ids = _blob_label_ids(pred_labels, stats, BLOB_MIN_AREA)
+        n_pred = len(pred_ids)
+        n_zero, n_hit = _overlap_blob_counts(pred_labels, gt_crop, gt_sub, gt_ids_sub, pred_ids)
     return {
         "pred_pixels": pred_pixels,
         "tp_pixels": tp_pixels,

@@ -13,12 +13,15 @@ REPORT = ROOT / "reports/post_audit_training"
 
 def _pytest_markers(test_path: str) -> dict:
     py = ROOT / ".venv312/Scripts/python.exe"
+    if not py.is_file():
+        py = Path(sys.executable)
     proc = subprocess.run(
         [str(py), "-m", "pytest", test_path, "-q", "--tb=short"],
         cwd=str(ROOT),
         capture_output=True,
         text=True,
         timeout=300,
+        env={**dict(__import__("os").environ), "PYTHONPATH": str(ROOT)},
     )
     passed = proc.returncode == 0
     return {
@@ -31,8 +34,27 @@ def _pytest_markers(test_path: str) -> dict:
 
 
 def capture_g07() -> Path:
-    ev = _pytest_markers("ml/tests/test_post_audit_recovery.py")
+    py = ROOT / ".venv312/Scripts/python.exe"
+    if not py.is_file():
+        py = Path(sys.executable)
+    import os
+
+    sys.path.insert(0, str(ROOT))
+    from ml.training.post_audit_g07_core import run_g07_production_probe
+
+    data_root = Path(os.environ.get("MARINEX_DATA_ROOT", str(Path.home() / "marinex_data")))
+    probe = run_g07_production_probe(
+        ROOT, data_root, ROOT / "experiments/post_audit_g07_throwaway", max_batches=3, interrupt_after=1
+    )
+    unit = _pytest_markers("ml/tests/test_post_audit_g07_behavioral.py")
+    ev = {**unit, **probe}
+    ev["behavioral_g07_complete"] = bool(probe.get("ok")) and bool(unit.get("passed"))
     ev["gate"] = "G07_checkpoint_rng_recovery"
+    ev["tests"] = [
+        "uninterrupted_vs_interrupted_resume_equivalent",
+        "incompatible_experiment_refused",
+        "legacy_checkpoint_without_rng_still_loads",
+    ]
     path = REPORT / "g07_rng_recovery_evidence.json"
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(ev, indent=2), encoding="utf-8")
@@ -41,33 +63,32 @@ def capture_g07() -> Path:
 
 def capture_g08() -> Path:
     py = ROOT / ".venv312/Scripts/python.exe"
-    proc = subprocess.run(
-        [
-            str(py), "-u", str(ROOT / "scripts/real_s1_train.py"),
-            "--new", "--experiment", "post_audit_g08_throwaway",
-            "--device", "cpu", "--tiny", "--diagnostic-one-batch",
-            "--batch-size", "2", "--accum", "1", "--no-amp", "--strict-oom",
-            "--workers", "0", "--seed", "42",
-        ],
-        cwd=str(ROOT),
-        capture_output=True,
-        text=True,
-        timeout=600,
-        env={**dict(**{k: v for k, v in __import__("os").environ.items()}),
-             "MARINEX_DATA_ROOT": __import__("os").environ.get("MARINEX_DATA_ROOT", str(Path.home() / "marinex_data")),
-             "PYTHONPATH": str(ROOT)},
-    )
-    finite = "DIAGNOSTIC COMPLETE" in (proc.stdout or "") or proc.returncode == 0
+    if not py.is_file():
+        py = Path(sys.executable)
+    import os
+
+    sys.path.insert(0, str(ROOT))
+    from ml.training.post_audit_g08_probe import run_bounded_cpu_probe
+
+    data_root = Path(os.environ.get("MARINEX_DATA_ROOT", str(Path.home() / "marinex_data")))
+    probe = run_bounded_cpu_probe(ROOT, data_root, max_updates=40, max_active_s=900.0)
     ev = {
-        "passed": proc.returncode == 0 and finite,
-        "exit_code": proc.returncode,
-        "finite_gradients": finite,
+        "passed": bool(probe.get("ok")),
+        "behavioral_g08_complete": bool(
+            probe.get("ok")
+            and probe.get("finite_loss")
+            and probe.get("finite_grad_norm")
+        ),
+        "probe": probe,
+        "finite_loss": probe.get("finite_loss"),
+        "finite_grad_norm": probe.get("finite_grad_norm"),
+        "strict_oom_refusal_cuda": "pending",
+        "updates_run": probe.get("updates"),
         "gate": "G08_finite_grad_diagnostic",
-        "stdout_tail": (proc.stdout or "")[-3000:],
-        "stderr_tail": (proc.stderr or "")[-1500:],
         "utc": datetime.now(timezone.utc).isoformat(),
     }
     path = REPORT / "g08_finite_grad_evidence.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(ev, indent=2), encoding="utf-8")
     return path
 
@@ -76,8 +97,8 @@ def main() -> int:
     g07 = capture_g07()
     g08 = capture_g08()
     print(json.dumps({"g07": str(g07), "g08": str(g08)}, indent=2))
-    g07_ok = json.loads(g07.read_text())["passed"]
-    g08_ok = json.loads(g08.read_text())["passed"]
+    g07_ok = json.loads(g07.read_text())["behavioral_g07_complete"]
+    g08_ok = json.loads(g08.read_text())["behavioral_g08_complete"]
     return 0 if g07_ok and g08_ok else 1
 
 
