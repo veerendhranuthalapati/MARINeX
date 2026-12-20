@@ -51,6 +51,22 @@ class Settings(BaseSettings):
     CDS_API_KEY: str = ""
     CDS_API_URL: str = ""
 
+    # External APIs (server-side only — never expose to frontend or logs)
+    # Global Fishing Watch API v3
+    GFW_API_TOKEN: str = ""
+    GFW_API_BASE_URL: str = "https://gateway.api.globalfishingwatch.org"
+    GFW_TIMEOUT_SECONDS: float = 25.0
+    GFW_RATE_LIMIT_RPS: float = 4.0
+
+    # Local Parquet AIS & Attribution Engine
+    PARQUET_AIS_DIR: str = ""
+    MARINEX_PILOT_ID: str = ""
+    MARINEX_PILOT_DATA_ROOT: str = ""
+    # Required when ENVIRONMENT=production. Unused in development.
+    MARINEX_API_TOKEN: str = ""
+    OPEN_METEO_ENABLED: bool = False
+    ATTRIBUTION_ALGO_VERSION: str = "attr_v2.0"
+
     # NASA Earthdata / ASF (server-side only — never expose to frontend)
     EARTHDATA_USERNAME: str = ""
     EARTHDATA_PASSWORD: str = ""

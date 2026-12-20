@@ -129,20 +129,39 @@ def run(args: argparse.Namespace) -> int:
                 zenodo.download(f["download_url"], dest)
                 dt = time.time() - t0
                 got = zenodo.md5_file(dest)
+                md5_ok = got == f["md5"]
                 fence["steps"].append({
                     "step": "download_mask_%s" % tag, "file": f["key"],
                     "bytes": dest.stat().st_size,
-                    "seconds": round(dt, 1), "md5_ok": got == f["md5"],
+                    "seconds": round(dt, 1), "md5_ok": md5_ok,
                     "md5_expected": f["md5"], "md5_computed": got})
-                print("      md5_ok=%s (%s)" % (got == f["md5"], got), flush=True)
+                print("      md5_ok=%s (%s)" % (md5_ok, got), flush=True)
+                if not md5_ok:
+                    raise SystemExit(
+                        "MD5 mismatch for mask archive %s (%s): expected %s got %s"
+                        % (tag, f["key"], f["md5"], got))
             else:
                 got = zenodo.md5_file(dest)
+                md5_ok = got == f["md5"]
                 fence["steps"].append({
                     "step": "recheck_mask_%s" % tag, "file": f["key"],
                     "bytes": dest.stat().st_size, "seconds": 0.0,
-                    "md5_ok": got == f["md5"],
+                    "md5_ok": md5_ok,
                     "md5_expected": f["md5"], "md5_computed": got})
-                print("   mask %s archive present, md5_ok=%s" % (tag, got == f["md5"]), flush=True)
+                print("   mask %s archive present, md5_ok=%s" % (tag, md5_ok), flush=True)
+                if not md5_ok:
+                    raise SystemExit(
+                        "MD5 mismatch for existing mask archive %s (%s): expected %s got %s"
+                        % (tag, f["key"], f["md5"], got))
+            if dest.stat().st_size != f["size"]:
+                raise SystemExit(
+                    "size mismatch for mask archive %s (%s): expected %d got %d"
+                    % (tag, f["key"], f["size"], dest.stat().st_size))
+            if zenodo.HAS_PY7ZR:
+                import py7zr
+                with py7zr.SevenZipFile(str(dest)) as arc:
+                    if not arc.test():
+                        raise SystemExit("7z integrity test failed for %s" % dest)
 
             pilot_stems = [Path(m).stem for m in pilot_by_tag[tag]]
             mask_members = json.loads((meta / (f["key"] + ".members.json")).read_text(encoding="utf-8"))

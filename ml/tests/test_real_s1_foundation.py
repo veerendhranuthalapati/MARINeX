@@ -379,7 +379,7 @@ def test_val_subset_is_stratified_deterministic_and_has_foreground():
     assert mod._pick_val_subset(rows, 0) == sorted(rows, key=lambda r: r.sample_id)
 
 
-def test_thermal_guard_pauses_until_cool_and_restores_stage():
+def test_thermal_guard_pauses_until_cool_and_restores_stage(tmp_path):
     import importlib.util
     spec = importlib.util.spec_from_file_location(
         "_rt_train_thermal", Path(__file__).resolve().parents[2]
@@ -387,39 +387,38 @@ def test_thermal_guard_pauses_until_cool_and_restores_stage():
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
 
-    # 2026-11-06: the opt-in guard (could be disabled, "continued anyway" after
-    # max wait) was replaced by the mandatory configs/gpu_safety.yaml watcher.
     import argparse
     import pytest
+    from ml.training.thermal_guard import SimulatedTemperatureProvider, ThermalAbort
     tel = mod.TelemetryState("t")
     logs = []
     ns = argparse.Namespace(thermal_pause_c=None, thermal_resume_c=None, thermal_emergency_c=None)
     assert mod.make_safety_watcher(ns, tel, logs.append, "cpu") is None   # no GPU work
-    from dataclasses import replace
-
-    _orig_lp = mod.load_policy
-    mod.load_policy = lambda *a, **k: replace(_orig_lp(*a, **k), resume_stable_s=0.0)
-    pol = mod.load_policy()
-    temps = iter([70.0, pol.pause_c + 1, pol.pause_c, pol.resume_c, pol.resume_c])
-    guard = mod.make_safety_watcher(ns, tel, logs.append, "cuda",
-                                    _reader=lambda: next(temps, pol.resume_c),
-                                    _sleep=lambda s: None)
+    reader = SimulatedTemperatureProvider()
+    reader.set_sequence([70, 86, 79, 79, 79])
+    guard = mod.make_safety_watcher(ns, tel, logs.append, "cuda", log_dir=tmp_path, _reader=reader)
     tel.set_stage("forward")
-    guard.check()                                   # cool: returns immediately
-    assert guard.pauses == 0
-    guard.check()                                   # hot: waits until resume_c
-    assert guard.pauses == 1
+    guard.poll_once()
+    assert not guard.stats()["latched"]
+    guard.poll_once()
+    assert guard.stats()["latched"]
+    for _ in range(3):
+        guard.poll_once()
+    assert not guard.stats()["latched"]
+    assert guard.stats()["pauses"] == 1
+    guard.check()
     assert tel.stage == "forward"
-    assert any("[thermal] pause #1" in m for m in logs)
-    with pytest.raises(ValueError):                 # cannot be loosened / disabled
-        mod.make_safety_watcher(argparse.Namespace(thermal_pause_c=95, thermal_resume_c=None,
-                                                   thermal_emergency_c=None), tel, logs.append, "cuda",
-                                _reader=lambda: 50.0)
-    with pytest.raises(mod.ThermalEmergency):
-        hot = iter([pol.emergency_stop_c, pol.emergency_stop_c])
-        mod.make_safety_watcher(ns, tel, logs.append, "cuda",
-                                _reader=lambda: next(hot, pol.emergency_stop_c),
-                                _sleep=lambda s: None).check()
+    # A looser CLI threshold is ignored by the current guard.
+    loose = mod.make_safety_watcher(argparse.Namespace(thermal_pause_c=95, thermal_resume_c=None,
+                                                      thermal_emergency_c=None), tel, logs.append, "cuda",
+                                    log_dir=tmp_path, _reader=reader)
+    assert loose.config.pause_temperature_c == guard.config.pause_temperature_c
+    hot = SimulatedTemperatureProvider()
+    hot.set_sequence([95])
+    hot_guard = mod.make_safety_watcher(ns, tel, logs.append, "cuda", log_dir=tmp_path, _reader=hot)
+    hot_guard.poll_once()
+    with pytest.raises(ThermalAbort):
+        hot_guard.check()
 
 
 def test_round1_metric_helpers_match_reference_definitions():

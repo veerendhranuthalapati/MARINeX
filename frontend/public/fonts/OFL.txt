@@ -1,0 +1,3 @@
+DM Sans and Plus Jakarta Sans are licensed under the SIL Open Font License 1.1.
+Source: Fontsource latin variable builds of the Google Fonts OFL families.
+These files are self-hosted for the MARINeX landing UI.

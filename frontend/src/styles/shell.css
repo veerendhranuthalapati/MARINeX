@@ -1,0 +1,215 @@
+@font-face {
+  font-family: 'DM Sans';
+  src: url('/fonts/dm-sans-latin.woff2') format('woff2');
+  font-weight: 400 700;
+  font-style: normal;
+  font-display: swap;
+}
+@font-face {
+  font-family: 'Plus Jakarta Sans';
+  src: url('/fonts/plus-jakarta-sans-latin.woff2') format('woff2');
+  font-weight: 400 800;
+  font-style: normal;
+  font-display: swap;
+}
+
+.shell-root {
+  --shell-width: 248px;
+  display: flex;
+  min-height: 100vh;
+  background: var(--panel);
+  color: var(--shell-ink);
+  font-family: 'DM Sans', 'Plus Jakarta Sans', system-ui, sans-serif;
+}
+.shell-root.is-collapsed { --shell-width: 72px; }
+.shell-sidebar {
+  position: sticky;
+  top: 0;
+  z-index: 40;
+  width: var(--shell-width);
+  height: 100vh;
+  flex: 0 0 var(--shell-width);
+  display: flex;
+  flex-direction: column;
+  background: var(--panel-strong);
+  border-right: 1px solid var(--shell-line);
+}
+.shell-brand {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 72px;
+  padding: 16px 12px 12px;
+}
+.shell-brand-mark {
+  width: 32px;
+  height: 32px;
+  border: 1px solid var(--border-strong);
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  flex: 0 0 auto;
+}
+.shell-brand-text {
+  font-family: 'Plus Jakarta Sans', sans-serif;
+  font-weight: 800;
+  font-size: 16px;
+  letter-spacing: -0.04em;
+  line-height: 1;
+}
+.shell-brand-text small {
+  display: block;
+  margin-top: 5px;
+  font-family: 'DM Sans', sans-serif;
+  font-size: 9px;
+  font-weight: 600;
+  letter-spacing: 0.14em;
+  color: var(--shell-muted);
+}
+.shell-collapse {
+  margin-left: auto;
+  border: 0;
+  background: none;
+  color: var(--shell-muted);
+  padding: 6px;
+  border-radius: 8px;
+}
+.shell-root.is-collapsed .shell-collapse { margin-left: 0; }
+.shell-nav {
+  flex: 1;
+  overflow: auto;
+  padding: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.shell-nav-item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  height: 40px;
+  padding: 0 10px;
+  border-radius: 8px;
+  color: var(--shell-ink);
+  text-decoration: none;
+  font-size: 15px;
+  position: relative;
+}
+.shell-nav-item:hover { background: var(--shell-hover); }
+.shell-nav-item.is-active {
+  background: var(--shell-fill);
+}
+.shell-nav-item.is-active::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  top: 8px;
+  bottom: 8px;
+  width: 2px;
+  background: var(--accent);
+}
+.shell-nav-item:focus-visible,
+.shell-collapse:focus-visible,
+.shell-connect:focus-visible,
+.shell-menu-btn:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+.shell-nav-divider {
+  height: 1px;
+  background: var(--shell-line);
+  margin: 8px 6px;
+}
+.shell-footer {
+  padding: 12px;
+  border-top: 1px solid var(--shell-line);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.shell-status {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--shell-muted);
+}
+.shell-status-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--text-3);
+}
+.shell-status-dot.is-on { background: var(--ok); }
+.shell-status-dot.is-off { background: var(--bad); }
+.shell-connect {
+  height: 36px;
+  border: 1px solid var(--border-strong);
+  background: var(--panel);
+  border-radius: 999px;
+  font-size: 13px;
+}
+.shell-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  min-height: 100vh;
+}
+.shell-content {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+.shell-root:not(.is-home) .shell-content { min-height: calc(100vh - 0px); }
+.shell-root:not(.is-home) .marinex-workspace { flex: 1; min-height: 100%; }
+.shell-mobile-bar { display: none; }
+.shell-backdrop { display: none; }
+.shell-root.is-home .shell-content { background: var(--panel); }
+
+@media (max-width: 1023px) {
+  .shell-sidebar {
+    position: fixed;
+    left: 0;
+    top: 0;
+    transform: translateX(-105%);
+    width: 248px;
+    flex-basis: auto;
+    transition: transform 0.18s ease;
+  }
+  .shell-sidebar.is-mobile-open { transform: translateX(0); }
+  .shell-root.is-collapsed .shell-sidebar { width: 248px; }
+  .shell-backdrop {
+    display: block;
+    position: fixed;
+    inset: 0;
+    z-index: 35;
+    border: 0;
+    background: var(--scrim);
+  }
+  .shell-mobile-bar {
+    display: flex;
+    align-items: center;
+    height: 52px;
+    padding: 0 12px;
+    border-bottom: 1px solid var(--shell-line);
+    background: var(--panel-strong);
+  }
+  .shell-menu-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    border: 1px solid var(--shell-line);
+    background: var(--panel);
+    border-radius: 8px;
+    height: 36px;
+    padding: 0 12px;
+  }
+  .shell-collapse { display: none; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .shell-sidebar { transition: none; }
+}

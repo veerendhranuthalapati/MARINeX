@@ -1,6 +1,7 @@
 from contextlib import asynccontextmanager
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 from app.core.config import settings
 from app.core.logging import setup_logging, logger
@@ -30,6 +31,31 @@ app = FastAPI(
     redoc_url="/redoc",
     openapi_url="/openapi.json",
 )
+
+_PUBLIC_PATHS = {
+    "/health",
+    "/api/health",
+    "/api/v1/health",
+    "/docs",
+    "/redoc",
+    "/openapi.json",
+}
+
+
+@app.middleware("http")
+async def production_bearer_auth(request, call_next):
+    """Fail closed in production. Development stays open for local tests."""
+    if settings.ENVIRONMENT != "production":
+        return await call_next(request)
+    path = request.url.path
+    if path in _PUBLIC_PATHS or path.startswith("/samples"):
+        return await call_next(request)
+    expected = settings.MARINEX_API_TOKEN.strip()
+    header = request.headers.get("authorization", "")
+    if not expected or header != f"Bearer {expected}":
+        return JSONResponse(status_code=401, content={"detail": "Unauthorized"})
+    return await call_next(request)
+
 
 # CORS Configuration
 app.add_middleware(

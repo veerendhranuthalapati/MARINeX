@@ -1,0 +1,159 @@
+ M .gitignore
+ M README.md
+ M backend/app/api/v1/ais.py
+ M backend/app/api/v1/attribution.py
+ M backend/app/api/v1/demo.py
+ M backend/app/api/v1/drift.py
+ M backend/app/api/v1/earthdata.py
+ M backend/app/api/v1/environment.py
+ M backend/app/api/v1/incidents.py
+ M backend/app/api/v1/reports.py
+ M backend/app/api/v1/router.py
+ M backend/app/core/config.py
+ M backend/app/core/database.py
+ M backend/app/main.py
+ M backend/app/models/__init__.py
+ M backend/app/models/attribution.py
+ M backend/app/models/environment.py
+ M backend/app/models/vessel.py
+ M backend/app/repositories/investigation_repo.py
+ M backend/app/schemas/attribution.py
+ M backend/app/schemas/earthdata.py
+ M backend/app/services/ais/csv_provider.py
+ M backend/app/services/ais/provider.py
+ M backend/app/services/drift/service.py
+ M backend/app/services/environmental/service.py
+ M backend/app/services/evidence.py
+ M backend/app/services/external_data/asf_service.py
+ M backend/app/services/reporting/generator.py
+ M backend/app/utils/geo.py
+ M backend/tests/conftest.py
+ M backend/tests/test_earthdata_integration.py
+ M backend/tests/test_incident_pipeline.py
+ M docs/CURRENT_STATE.md
+ D docs/ML_V2_PHASE013_FULL_VALIDATION_REPORT.md
+ D docs/ML_V2_PHASE05_REPORT.md
+ D docs/ML_V2_PILOT_REPORT.md
+ D docs/ML_V3_PHASE018_RECALL_EXPERIMENT_PREP.md
+ D docs/ML_V3_SMALL_SLICK_TRACK_HANDOFF.md
+D  docs/PROJECT_STATUS.md
+ M frontend/index.html
+ M frontend/src/App.tsx
+ M frontend/src/components/detection/CantarellV3ExperimentalPanel.tsx
+ M frontend/src/components/investigation/CandidateVesselCard.tsx
+ M frontend/src/components/investigation/DataPipelineFlow.tsx
+ M frontend/src/components/investigation/EvidenceDrawer.tsx
+ M frontend/src/components/investigation/TimelineScrubber.tsx
+ M frontend/src/components/layout/CommandSidebar.tsx
+ M frontend/src/components/layout/CommandTopBar.tsx
+ M frontend/src/components/map/MapLibreMap.tsx
+ M frontend/src/components/ui/RadialScore.tsx
+ M frontend/src/components/ui/rechartsTheme.ts
+ M frontend/src/index.css
+ M frontend/src/layouts/AppLayout.tsx
+ M frontend/src/main.tsx
+ M frontend/src/pages/AISAnalysisPage.tsx
+ M frontend/src/pages/CandidatesPage.tsx
+ M frontend/src/pages/DashboardPage.tsx
+ M frontend/src/pages/DetectionPage.tsx
+ M frontend/src/pages/DriftPage.tsx
+ M frontend/src/pages/EvidenceGraphPage.tsx
+ M frontend/src/pages/InvestigationDetailPage.tsx
+ D frontend/src/pages/InvestigationPage.tsx
+ M frontend/src/pages/InvestigationsListPage.tsx
+ M frontend/src/pages/ReportsPage.tsx
+ M frontend/src/pages/ResearchDataSourcesPage.tsx
+ M frontend/src/pages/SatelliteDataDiscoveryPage.tsx
+D  frontend/src/pages/ScenesPage.tsx
+ M frontend/src/pages/SettingsPage.tsx
+ M frontend/src/services/api.ts
+ M frontend/src/types/index.ts
+ M frontend/src/vite-env.d.ts
+ M frontend/tailwind.config.js
+ M frontend/vite.config.ts
+?? .github/
+?? archive/
+?? backend/alembic.ini
+?? backend/app/api/v1/attribution_v2.py
+?? backend/app/api/v1/pipeline.py
+?? backend/app/core/sqlite_compat.py
+?? backend/app/models/attribution_run.py
+?? backend/app/models/spill_event.py
+?? backend/app/schemas/attribution_contracts.py
+?? backend/app/schemas/pilot_manifest.py
+?? backend/app/schemas/sih26143_contracts.py
+?? backend/app/services/ais/composite_provider.py
+?? backend/app/services/ais/gfw_provider.py
+?? backend/app/services/ais/identity.py
+?? backend/app/services/ais/ingestion.py
+?? backend/app/services/ais/marinecadastre.py
+?? backend/app/services/ais/parquet_provider.py
+?? backend/app/services/ais/track_reconstruction.py
+?? backend/app/services/attribution/candidate_generator.py
+?? backend/app/services/attribution/investigation_service.py
+?? backend/app/services/attribution/matcher.py
+?? backend/app/services/attribution/ranking.py
+?? backend/app/services/attribution/sar_vessel_service.py
+?? backend/app/services/characterization/
+?? backend/app/services/detection/detection_provider.py
+?? backend/app/services/environmental/csv_fixture_provider.py
+?? backend/app/services/environmental/demo_guard.py
+?? backend/app/services/environmental/netcdf_provider.py
+?? backend/app/services/environmental/open_meteo_provider.py
+?? backend/app/services/geospatial/
+?? backend/app/services/pipeline/
+?? backend/app/services/spill_event/
+?? backend/fixtures/
+?? backend/migrations/
+?? backend/tests/test_ais_ingestion.py
+?? backend/tests/test_end_to_end_synthetic.py
+?? backend/tests/test_global_pilot_ais.py
+?? backend/tests/test_global_pilot_environment.py
+?? backend/tests/test_legacy_demo_guard.py
+?? backend/tests/test_mask_characterization.py
+?? backend/tests/test_pipeline_orchestration.py
+?? backend/tests/test_production_auth.py
+?? backend/tests/test_sqlite_compat.py
+?? backend/tests/test_vessel_attribution_v2.py
+?? cleanup/
+?? docs/INDEX.md
+?? docs/REAL_S1_OFFICIAL_MODEL_SELECTION.md
+?? docs/SIH26143_AIS_ATTRIBUTION.md
+?? docs/SIH26143_API_REFERENCE.md
+?? docs/SIH26143_ARCHITECTURE.md
+?? docs/SIH26143_DATA_CONTRACTS.md
+?? docs/SIH26143_DRIFT_MODELLING.md
+?? docs/SIH26143_PIPELINE.md
+?? docs/SIH26143_SCIENTIFIC_LIMITATIONS.md
+?? docs/SIH26143_TESTING.md
+?? docs/VESSEL_ATTRIBUTION_ARCHITECTURE.md
+?? docs/VESSEL_ATTRIBUTION_DATA_REQUIREMENTS.md
+?? docs/VESSEL_ATTRIBUTION_EVALUATION.md
+?? docs/VESSEL_ATTRIBUTION_LIMITATIONS.md
+?? docs/VESSEL_ATTRIBUTION_METHODS.md
+?? docs/VESSEL_ATTRIBUTION_RUNBOOK.md
+?? docs/pilots/
+?? frontend/public/fonts/
+?? frontend/public/landing/
+?? frontend/public/theme/
+?? frontend/scripts/
+?? frontend/src/components/layout/CommandPalette.tsx
+?? frontend/src/components/layout/MainSidebar.tsx
+?? frontend/src/components/layout/OceanBackground.tsx
+?? frontend/src/components/layout/PageHero.tsx
+?? frontend/src/components/layout/ThemeToggle.tsx
+?? frontend/src/components/map/MapWorkbench.tsx
+?? frontend/src/components/overview/
+?? frontend/src/components/ui/HonestyBadge.tsx
+?? frontend/src/config/legacyUi.ts
+?? frontend/src/config/shellNav.ts
+?? frontend/src/config/theme.ts
+?? frontend/src/hooks/
+?? frontend/src/layouts/AppShell.tsx
+?? frontend/src/pages/LandingPage.tsx
+?? frontend/src/pages/landing.css
+?? frontend/src/pages/overview-workspace.css
+?? frontend/src/pages/satellite-discovery.css
+?? frontend/src/styles/
+?? frontend/src/utils/demoRecords.ts
+?? frontend/src/utils/sourceStatus.ts

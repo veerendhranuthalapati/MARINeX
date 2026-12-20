@@ -66,8 +66,10 @@ def test_incident_lifecycle_and_evidence_ledger(client):
     assert r.json()["status"] == "COMPLETED"
 
     r = client.get(f"/api/v1/incidents/{incident_id}/evidence")
+    assert r.status_code == 200, r.text
     ev = r.json()
-    assert any(e["evidence_type"] == "DRIFT" for e in ev["evidence_records"])
+    records = ev.get("evidence_records", [])
+    assert any(e["evidence_type"] == "DRIFT" for e in records), r.text
 
     # 6. Detection-run auditable record exists (raw+post preserved).
     r = client.get(f"/api/v1/incidents/{incident_id}/detection-runs")
@@ -91,7 +93,7 @@ def test_incident_lifecycle_and_evidence_ledger(client):
     r = client.get(f"/api/v1/incidents/{incident_id}/origin")
     assert r.status_code == 200, r.text
     orig = r.json()
-    assert orig["status_label"] == "INFERRED"
+    assert orig["status_label"] == "DEMO_DATA"
     assert orig["probable_origin_centroid"] is not None
 
     r = client.post(f"/api/v1/attribution/{slick_id}/run", json={})

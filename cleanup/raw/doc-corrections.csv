@@ -1,0 +1,22 @@
+path,line_before,original,replacement,proof
+README.md,7,[![License](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE),![License](https://img.shields.io/badge/License-MIT-green.svg),Local link audit found no LICENSE target. Retained badge and license statement.
+README.md,19,backend test suite passes (35 tests) with a clean frontend typecheck and build.,"historical quality gate recorded 35 passing backend tests and a clean frontend build.
+The December 20 cleanup collected 105 backend tests without running them.",docs/QUALITY_GATE.md:11 and cleanup/raw/backend-before.txt
+README.md,155,# backend (35 tests),# backend suite,Current collection differs from the 35-test historical suite.
+README.md,156,# ML + data (19 tests),# ML and data suite,19 belongs to the older gate in docs/FINAL_REPORT.md:35.
+README.md,251,"All datasets are
+synthetic SAR-like patches; reports never claim real-data generalization.","The frozen benchmark uses
+synthetic SAR-like patches. Separate Sentinel-1 research is documented in
+[REAL_S1 data](docs/REAL_S1_DATASET.md). The scores below describe the synthetic benchmark.","docs/REAL_S1_DATASET.md:3-14, docs/FINAL_REPORT.md:51"
+README.md,315,**Phase 9**: Wire real checkpoints + attribution maps into the backend detection service (currently classical/mock).,**Phase 9**: Evaluate real-SAR checkpoints and attribution maps for the backend. The detection API already offers the frozen production U-Net alongside the demo options.,backend/app/api/v1/detection.py:18-29
+docs/CURRENT_STATE.md,1,# MARINeX Current State,# MARINeX investigation demo and frozen benchmark snapshot,The previous heading conflated a dated release with the live workspace.
+docs/CURRENT_STATE.md,11,| Backend Python (FastAPI) | 35/35 tests passing |,"| Backend Python (FastAPI) | Historical release gate recorded 35/35 passing. On December 20, 105 tests were collected only. |",cleanup/raw/backend-before.txt and docs/QUALITY_GATE.md:11
+docs/CURRENT_STATE.md,72,- CPU-only inference/training.,- The original demo used CPU inference. Separate GPU training work is documented in [the CUDA stability report](REAL_S1_CUDA_STABILITY_REPORT.md).,docs/REAL_S1_CUDA_STABILITY_REPORT.md:1-5
+docs/CURRENT_STATE.md,74,"## Pending
+
+- Final review, commit, and push of the current working tree to
+  `origin` (https://github.com/veerendhranuthalapati/MARINeX.git).
+  See `docs/QUALITY_GATE.md` (31-item gate; only the commit/push item remains).","## Historical release checklist
+
+The [42-item quality gate](QUALITY_GATE.md) and [final report](FINAL_REPORT.md) describe the earlier release. They do not establish the test status of the current working tree.",docs/QUALITY_GATE.md:3 and docs/FINAL_REPORT.md:19-20
+README.md,20,"for the full status, known limitations, and pending release items",Link current guides separately from prior release evidence,docs/FINAL_REPORT.md:19-20 and docs/INDEX.md

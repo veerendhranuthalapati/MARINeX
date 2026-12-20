@@ -71,7 +71,7 @@ class InvestigationRepository:
     def get_candidates_for_slick(db: Session, slick_id: str) -> List[VesselCandidate]:
         return (
             db.query(VesselCandidate)
-            .filter(VesselCandidate.slick_id == slick_id)
+            .filter(VesselCandidate.slick_id == slick_id, VesselCandidate.run_id.is_(None))
             .order_by(VesselCandidate.rank.asc())
             .all()
         )

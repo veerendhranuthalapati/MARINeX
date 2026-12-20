@@ -10,6 +10,7 @@ from sqlalchemy.orm import Session
 
 from app.core.config import settings
 from app.core.database import get_db
+from app.core.logging import logger
 from app.schemas.earthdata import (
     AsfDownloadRequest,
     AsfSearchRequest,
@@ -82,8 +83,14 @@ def asf_search(body: AsfSearchRequest) -> Dict[str, Any]:
             processing_level=body.processing_level,
             max_results=body.max_results,
         )
+    except RuntimeError as e:
+        if not asf_service.asf_package_available():
+            raise HTTPException(status_code=503, detail="ASF search is unavailable: install backend/requirements-earthdata.txt in the backend environment.") from e
+        logger.warning("ASF catalogue search failed (%s)", type(e).__name__)
+        raise HTTPException(status_code=502, detail="ASF catalogue search failed. Check the backend connection and try again.") from e
     except Exception as e:
-        raise HTTPException(status_code=502, detail=str(e)) from e
+        logger.warning("ASF catalogue search failed (%s)", type(e).__name__)
+        raise HTTPException(status_code=502, detail="ASF catalogue search failed. Check the backend connection and try again.") from e
 
 
 @router.get("/asf/vertex-url")

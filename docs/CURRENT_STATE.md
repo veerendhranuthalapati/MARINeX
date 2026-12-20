@@ -1,4 +1,6 @@
-# MARINeX Current State
+> Last reviewed: 2026-12-20. Corrected: snapshot scope, backend collection, hardware and historical release checklist.
+
+# MARINeX investigation demo and frozen benchmark snapshot
 
 _SIH 2026 - PS ID SIH26143 - Team DOOM CODERS (Team ID 120462)._
 _Last updated with commit f764d88 (incident-centric investigation pipeline +
@@ -8,7 +10,7 @@ frozen UNet campaign)._
 
 | Component | Status |
 |---|---|
-| Backend Python (FastAPI) | 35/35 tests passing |
+| Backend Python (FastAPI) | Historical release gate recorded 35/35 passing. On December 20, 105 tests were collected only. |
 | Frontend TypeScript (React/Vite) | Typecheck clean (`tsc --noEmit`, exit 0) + production build OK |
 | Production ML model | Frozen (`marinex-unet-v1.0.0`), calibrated |
 | Dataset (sentinel1-primary) | 120 samples, group-aware 80/20/20 split, zero leakage |
@@ -69,13 +71,11 @@ frozen UNet campaign)._
   the randomization test is WEAK - saliency maps for the production UNet must
   not be over-interpreted.
 - SQLite is the default local store (full PostGIS via Docker Compose).
-- CPU-only inference/training.
+- The original demo used CPU inference. Separate GPU training work is documented in [the CUDA stability report](REAL_S1_CUDA_STABILITY_REPORT.md).
 
-## Pending
+## Historical release checklist
 
-- Final review, commit, and push of the current working tree to
-  `origin` (https://github.com/veerendhranuthalapati/MARINeX.git).
-  See `docs/QUALITY_GATE.md` (31-item gate; only the commit/push item remains).
+The [42-item quality gate](QUALITY_GATE.md) and [final report](FINAL_REPORT.md) describe the earlier release. They do not establish the test status of the current working tree.
 
 ## References
 

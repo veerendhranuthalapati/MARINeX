@@ -1,0 +1,260 @@
+schema: marinex_dataset_registry_v1
+generated_by: scripts/multidataset_inventory.py
+data_root: C:\Users\veere\marinex_data
+locked_test_opened: false
+datasets:
+- dataset_id: REAL_S1_V2
+  version: V2_frozen
+  source_archive: Zenodo 8346860, 8253899, 13761290
+  local_location: C:\Users\veere\marinex_data\raw\sentinel1
+  platform_sensor: Sentinel-1 Sigma0 VV/VH
+  channel_count: 2
+  channel_names: VV,VH
+  data_format: cached npz float32 image plus uint8 mask; source GeoTIFF
+  image_dimensions: 2048x2048
+  intensity_representation: Sigma0 dB float32
+  normalization: clip to [-50, 10]; B0 does not refit this from auxiliary sources
+  class_names: oil, lookalike, no_oil
+  annotation_types: binary oil pixel mask; lookalike and no_oil are scene labels with
+    official all-zero oil masks
+  scene_count: 3020
+  image_count: 3020
+  label_counts: '{"TRAIN": {"oil": 850, "lookalike": 478, "no_oil": 469}, "VAL": {"oil":
+    184, "lookalike": 87, "no_oil": 115}, "TEST": {"oil": 164, "lookalike": 120, "no_oil":
+    100}, "LOCKED_TEST": {"oil": 150, "lookalike": 150, "no_oil": 150}, "EXCLUDED":
+    3}'
+  split: frozen data/splits/real_s1_v2_split.json group=parent_scene_id
+  geographic_metadata: 'false in frozen manifest (georeferenced values={''False'':
+    36, '''': 2984})'
+  timestamp_availability: NOT_AVAILABLE in manifest
+  license_provenance: DOIs in REAL_S1_V2.csv source_doi column
+  integrity_status: manifest_readable; LOCKED_TEST not opened
+  training_eligibility: ELIGIBLE
+  known_limitations: 'Oil vs non-oil in TRAIN/VAL/TEST is confounded with Zenodo record.
+    A rule ''oil iff source_record==8346860'' matches 1.0000 of 2567 development-split
+    rows. Look-alike vs no_oil both come from record 8253899, so that contrast is
+    not the same confound. Part III (13761290) is LOCKED_TEST and is the split that
+    mixes classes inside one record; it stays sealed. val_max==0 scenes this measurement:
+    4. Historical Stage A flag of 205 was not re-used as an exclusion.'
+- dataset_id: SYNTHETIC_MARINEX
+  version: primary-v1+external-v1
+  source_archive: ml/data/generate_sar_dataset.py
+  local_location: C:\Users\veere\Desktop\MARINeX\data\datasets
+  platform_sensor: procedural SAR-like generator, not Sentinel-1
+  channel_count: 3
+  channel_names: VV,VH,VV_minus_VH
+  data_format: PNG
+  image_dimensions: '{"primary": {"RGB:(256, 256)": 120}, "external": {"RGB:(256,
+    256)": 40}}'
+  intensity_representation: uint8 visualization, not Sigma0 dB
+  normalization: divide by 255 inside the adapter; do not share REAL_S1 dB clip
+  class_names: 0 background, 1 mineral oil, 2 look-alike
+  annotation_types: pixel mask; binary oil target uses value 1 only
+  scene_count: 12 primary parent scenes (120 patches) and 4 external parent scenes (40 patches)
+  image_count: 160
+  label_counts: '{"images": 160, "masks": 160, "mask_files_touching_values": {"primary:0":
+    120, "primary:1": 60, "primary:3": 24, "primary:2": 60, "external:0": 40, "external:1":
+    16, "external:3": 8, "external:2": 20}}'
+  split: primary group-aware split_group_aware_v1.json; external split_path null
+  geographic_metadata: simulated place names in the dataset card, not measured coordinates
+  timestamp_availability: simulated acquisition strings in the dataset card
+  license_provenance: internal-synthetic (SIH26143 team)
+  integrity_status: paired
+  training_eligibility: ELIGIBLE_PRIMARY_AUXILIARY
+  known_limitations: Separate domain. External subset has no split file, so it is
+    not added to TRAIN. Mask value 2 is not an oil pixel.
+- dataset_id: DARTIS_2019
+  version: PANGAEA 980773
+  source_archive: DARTIS_2019.tab plus files/
+  local_location: C:\Users\veere\marinex_data\external\pangaea\dartis_2019
+  platform_sensor: UNKNOWN polarimetry; JPG is not a verified Sigma0 product
+  channel_count: 'see modes {''L'': 3655}'
+  channel_names: NOT_VV_VH until a product card says so
+  data_format: JPEG plus Pascal VOC XML
+  image_dimensions: '{"640x640": 3581, "717x717": 1, "661x661": 1, "825x825": 1, "2328x2328":
+    1, "1753x1753": 2, "1371x1371": 1, "1788x1788": 1, "1170x1170": 1, "1502x1502":
+    1, "657x657": 1, "1912x1912": 1, "1056x1056": 1, "882x882": 1, "783x783": 1, "1191x1191":
+    1, "874x874": 2, "1700x1700": 1, "1256x1256": 1, "1332x1332": 1, "1032x1032":
+    1, "894x894": 1, "2492x2492": 1, "1661x1661": 1, "1262x1262": 1, "3164x3164":
+    1, "1151x1151": 1, "977x977": 2, "1289x1289": 1, "1758x1758": 1, "1856x1856":
+    1, "918x918": 1, "1294x1294": 1, "808x808": 1, "2804x2804": 1, "1748x1748": 1,
+    "1958x1958": 1, "1160x1160": 1, "1548x1548": 1, "953x953": 1, "890x890": 1, "863x863":
+    1, "2528x2528": 1, "790x790": 1, "2439x2439": 1, "1038x1038": 1, "1302x1302":
+    1, "1112x1112": 1, "1509x1509": 1, "1733x1733": 1, "944x944": 1, "1232x1232":
+    1, "2902x2902": 1, "4130x4130": 1, "1109x1109": 1, "2954x2954": 1, "2090x2090":
+    1, "1592x1592": 1, "3411x3411": 1, "1174x1174": 1, "2264x2264": 1, "753x753":
+    1, "1433x1433": 1, "1890x1890": 1, "1161x1161": 1, "1146x1146": 1, "1410x1410":
+    1, "4964x4964": 1, "1344x1344": 1, "2652x2652": 1, "2547x2547": 1, "995x995":
+    1}'
+  intensity_representation: uint8 JPEG
+  normalization: grayscale luminance / 255; planes are not assigned to VV and VH
+  class_names: oc, ow oil subsets; nc, nw no-annotated-oil subsets
+  annotation_types: bounding boxes for oil objects; scene label annotated_oil vs no_annotated_oil
+  scene_count: 3655
+  image_count: 3655
+  label_counts: '{"subsets": {"nc": 351, "nw": 1939, "oc": 375, "ow": 990}, "tab_object_rows":
+    3225, "oil_object_rows": 3225, "xml": 1365}'
+  split: NOT_AVAILABLE official train/val split in the local tab
+  geographic_metadata: NOT_VERIFIED from filenames
+  timestamp_availability: NOT_VERIFIED from filenames
+  license_provenance: DOI 10.1594/PANGAEA.980773
+  integrity_status: jpg=3655 xml=1365 corrupt=0 zero_byte=0 xml_filename_mismatch=1365/1365
+  training_eligibility: ELIGIBLE_DETECTION_AND_MIL_NOT_SEGMENTATION
+  known_limitations: No pixel masks. No-oil images are not clean sea. Boxes must not
+    be painted into segmentation masks. Official scene-grouped split is NOT_AVAILABLE,
+    so a random image split can leak.
+- dataset_id: CSIRO_S1_OIL_NO_OIL
+  version: kaggle zip main images; sample/ directory not extracted
+  source_archive: C:\Users\veere\Downloads\archive.zip
+  local_location: C:\Users\veere\marinex_data\external\csiro\sentinel1_oil_spill_detection
+  platform_sensor: Sentinel-1 per the Kaggle/CSIRO card; local JPEG is RGB with identical
+    planes
+  channel_count: 1
+  channel_names: grayscale (RGB planes identical, max difference 0 on all extracted
+    files)
+  data_format: JPEG
+  image_dimensions: 400x400
+  intensity_representation: uint8
+  normalization: divide by 255 after verified plane collapse; not copied into VV/VH
+  class_names: class_0 no-oil including look-alikes; class_1 oil
+  annotation_types: image-level bag label; no pixel mask
+  scene_count: NOT_AVAILABLE
+  image_count: 5538
+  label_counts: '{"class_0": 3695, "class_1": 1843}'
+  split: NOT_AVAILABLE; original scene ids are not in the chip names
+  geographic_metadata: NOT_AVAILABLE
+  timestamp_availability: NOT_AVAILABLE
+  license_provenance: DOI 10.25919/4v55-dn16; metadata copied beside the images
+  integrity_status: extracted_main_only
+  training_eligibility: CONDITIONAL
+  known_limitations: Main zip counts class_0=3695 class_1=1843. The 10 sample/ copies
+    were not extracted. No EXIF. Scene grouping cannot be reconstructed from the filenames,
+    so a random split can leak. Published collection size 5630 is not in this zip;
+    the missing 92 images were not found locally.
+- dataset_id: SOS_SENTINEL_VV
+  version: Zenodo 15298010 local extract
+  source_archive: C:\Users\veere\marinex_data\raw\deep_sar_sos
+  local_location: C:\Users\veere\marinex_data\raw\deep_sar_sos
+  platform_sensor: Sentinel-1 SOS patches; radiometry is uint8 PNG not Sigma0 dB
+  channel_count: 1
+  channel_names: VV display channel after RGB collapse when planes match
+  data_format: PNG
+  image_dimensions: '{"RGB:(256, 256)": 4193}'
+  intensity_representation: uint8
+  normalization: divide by 255; mask oil if value>=200; other nonzero values are invalid
+  class_names: oil pixel vs background; ambiguous mask values excluded
+  annotation_types: pixel mask with valid-pixel mask
+  scene_count: NOT_AVAILABLE; official ids are patches
+  image_count: 4193
+  label_counts: '{"train": 3354, "val": 839, "test": 0}'
+  split: patch-level train/val/test directories; scene grouping NOT_AVAILABLE
+  geographic_metadata: NOT_AVAILABLE
+  timestamp_availability: NOT_AVAILABLE
+  license_provenance: DOI 10.5281/zenodo.15298010
+  integrity_status: sentinel pairs counted; exact duplicate groups=0
+  training_eligibility: CONDITIONAL
+  known_limitations: Historical SOS val Dice 0.7822 is a patch-level SOS metric in
+    docs/ML_V2_PHASE09_TRAINING_REPORT.md. It is not a REAL_S1 baseline. No VH channel
+    is created. Random patch splits can leak repeated scenes.
+- dataset_id: CANTARELL_2020
+  version: external_validation/cantarell_2020
+  source_archive: C:\Users\veere\marinex_data\external_validation\cantarell_2020
+  local_location: C:\Users\veere\marinex_data\external_validation\cantarell_2020
+  platform_sensor: Cantarell 2020 SAR scenes; adapter keeps channel 0 after an RGB
+    identity check
+  channel_count: 1
+  channel_names: VV display channel
+  data_format: PNG
+  image_dimensions: '{"RGB:(800, 600)": 173}'
+  intensity_representation: uint8
+  normalization: divide by 255 after channel collapse; mask positive if value>0
+  class_names: sea=0, slick>0
+  annotation_types: pixel slick mask
+  scene_count: 173
+  image_count: 173
+  label_counts: '{"train": 108, "val": 43, "test": 22}'
+  split: local splits/train.csv val.csv test.csv
+  geographic_metadata: UNVERIFIED in this audit
+  timestamp_availability: UNVERIFIED in this audit
+  license_provenance: local DATASET_CARD.md and CITATION.cff under the Cantarell root
+  integrity_status: present
+  training_eligibility: CONDITIONAL
+  known_limitations: Display-scale PNG, not REAL_S1 Sigma0. Use once. Do not also
+    add V3 and V3.3 as extra images.
+- dataset_id: CANTARELL_V3
+  version: checkpoint
+  source_archive: experiments/ml_v3/cantarell_sos_finetune_v0
+  local_location: C:\Users\veere\Desktop\MARINeX\experiments\ml_v3\cantarell_sos_finetune_v0
+  platform_sensor: same images as CANTARELL_2020
+  channel_count: 1
+  channel_names: VV
+  data_format: model checkpoint, not an image corpus
+  image_dimensions: NOT_A_DATASET
+  intensity_representation: NOT_A_DATASET
+  normalization: NOT_A_DATASET
+  class_names: NOT_A_DATASET
+  annotation_types: NOT_A_DATASET
+  scene_count: 0
+  image_count: 0
+  label_counts: '{}'
+  split: uses CANTARELL_2020 splits (train 108 / val 43 / test 22 in the V0 config)
+  geographic_metadata: NOT_A_DATASET
+  timestamp_availability: NOT_A_DATASET
+  license_provenance: training run on CANTARELL_2020
+  integrity_status: checkpoint_dir_exists=True
+  training_eligibility: NOT_A_DATASET
+  known_limitations: V3 is a fine-tuned U-Net checkpoint. Adding it as a second dataset
+    would duplicate CANTARELL_2020.
+- dataset_id: CANTARELL_V3_3
+  version: checkpoint
+  source_archive: experiments/ml_v3/cantarell_sos_small_slick_v33
+  local_location: C:\Users\veere\Desktop\MARINeX\experiments\ml_v3\cantarell_sos_small_slick_v33
+  platform_sensor: same images as CANTARELL_2020
+  channel_count: 1
+  channel_names: VV
+  data_format: model checkpoint, not an image corpus
+  image_dimensions: NOT_A_DATASET
+  intensity_representation: NOT_A_DATASET
+  normalization: NOT_A_DATASET
+  class_names: NOT_A_DATASET
+  annotation_types: NOT_A_DATASET
+  scene_count: 0
+  image_count: 0
+  label_counts: '{}'
+  split: same CANTARELL_2020 split as V3; V3.3 changes the sampler, not the images
+  geographic_metadata: NOT_A_DATASET
+  timestamp_availability: NOT_A_DATASET
+  license_provenance: training variant initialized from the V3 checkpoint
+  integrity_status: checkpoint_dir_exists=True
+  training_eligibility: NOT_A_DATASET
+  known_limitations: V3.3 is not an independent image version. Overlap with V3 is
+    the full Cantarell 2020 corpus.
+- dataset_id: ENVIRONMENT_AIS_OSCAR
+  version: local residuals
+  source_archive: raw/ais and external/oscar
+  local_location: C:\Users\veere\marinex_data
+  platform_sensor: AIS and OSCAR paths, not SAR imagery
+  channel_count: NOT_APPLICABLE
+  channel_names: NOT_APPLICABLE
+  data_format: see file_count
+  image_dimensions: NOT_APPLICABLE
+  intensity_representation: NOT_APPLICABLE
+  normalization: NOT_APPLICABLE
+  class_names: NOT_APPLICABLE
+  annotation_types: not segmentation labels
+  scene_count: NOT_APPLICABLE
+  image_count: 0
+  label_counts: '{"locations": {"ais": {"path": "C:\\Users\\veere\\marinex_data\\raw\\ais",
+    "exists": true, "file_count": 0}, "oscar": {"path": "C:\\Users\\veere\\marinex_data\\external\\oscar",
+    "exists": true, "file_count": 0}, "processed_ais": {"path": "C:\\Users\\veere\\marinex_data\\processed\\ais",
+    "exists": true, "file_count": 0}}, "name_hits": [{"token": "era5", "hits": []},
+    {"token": "cmems", "hits": []}]}'
+  split: NOT_APPLICABLE
+  geographic_metadata: AIS/OSCAR products can carry coordinates; correspondence to
+    REAL_S1 scenes is NOT established
+  timestamp_availability: NOT matched to REAL_S1 scene times
+  license_provenance: UNVERIFIED in this audit
+  integrity_status: inventoried_not_joined
+  training_eligibility: REJECTED_AS_SEGMENTATION_LABELS
+  known_limitations: No ERA5 or CMEMS directory was found by name. These measurements
+    are not oil masks.

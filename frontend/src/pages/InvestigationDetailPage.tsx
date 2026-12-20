@@ -19,6 +19,7 @@ import { FileText, RefreshCw, ArrowLeft } from 'lucide-react';
 import { useMarinexStore } from '../store/useMarinexStore';
 import { DemoCaseBar } from '../components/investigation/DemoCaseBar';
 import { cn } from '../utils/cn';
+import { isDemoScenario } from '../utils/demoRecords';
 
 const TABS = [
   { id: 'summary', label: 'Summary' },
@@ -72,7 +73,15 @@ export const InvestigationDetailPage: React.FC = () => {
 
       if (!inc && inv) {
         const incidents = await MarineXApi.getIncidents().catch(() => [] as Incident[]);
-        inc = incidents.find((i) => i.slicks?.some((s) => s.id === inv!.slick_id)) ?? null;
+        for (const summary of incidents) {
+          const detail = summary.slicks?.length
+            ? summary
+            : await MarineXApi.getIncident(summary.id).catch(() => null);
+          if (detail?.slicks?.some((slick) => slick.id === inv!.slick_id)) {
+            inc = detail;
+            break;
+          }
+        }
       }
       if (!inc) {
         inc = await MarineXApi.getIncident(id).catch(() => null);
@@ -116,6 +125,7 @@ export const InvestigationDetailPage: React.FC = () => {
 
   const title = activeInvestigation?.name ?? incident?.title ?? 'Investigation';
   const incidentId = incident?.id;
+  const demoCase = isDemoScenario(incident?.scenario);
 
   return (
     <div className="space-y-6 max-w-6xl">
@@ -125,6 +135,12 @@ export const InvestigationDetailPage: React.FC = () => {
             <ArrowLeft className="w-3.5 h-3.5" /> All investigations
           </Link>
           <h1 className="text-2xl font-heading font-semibold text-mx-text">{title}</h1>
+          {demoCase && (
+            <div className="flex items-center gap-2">
+              <CategoryBadge category="DEMO_DATA" size="xs" />
+              <p className="text-sm text-mx-muted">This stored record is a demonstration case, not a real spill investigation.</p>
+            </div>
+          )}
           <p className="text-sm text-mx-secondary max-w-2xl">
             Organised workspace — switch tabs for drift, geometry, attribution, and linked evidence flows.
           </p>
@@ -213,7 +229,7 @@ export const InvestigationDetailPage: React.FC = () => {
         <section className="mx-card space-y-3 font-mono text-xs max-w-lg">
           <div className="flex items-center justify-between pb-2 border-b border-mx-border">
             <span className="text-mx-secondary uppercase tracking-wider text-[10px]">Slick geometry</span>
-            <CategoryBadge category="OBSERVED" size="xs" />
+            <CategoryBadge category={demoCase ? 'DEMO_DATA' : 'OBSERVED'} size="xs" />
           </div>
           <Row k="Surface area" v={`${slick.area_km2?.toFixed(2) ?? '—'} km²`} />
           <Row k="Perimeter" v={`${slick.perimeter_km?.toFixed(2) ?? '—'} km`} />

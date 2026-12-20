@@ -148,6 +148,9 @@ def catalog(
         if not cfg.exists():
             continue
         config = load_dataset_config(cfg)
+        # The unified registry is a list of datasets, not one DatasetManifest.
+        if not isinstance(config, dict) or "dataset_id" not in config:
+            continue
         m = build_manifest(config)
         save_manifest(m, out_dir)
         manifests.append(m.to_dict())

@@ -87,10 +87,10 @@ export const DataPipelineFlow: React.FC = () => {
   ];
 
   return (
-    <div className="w-full bg-[#070c16]/90 border border-mx-border rounded-2xl p-5 shadow-2xl backdrop-blur-md">
+    <div className="w-full bg-mx-bg border border-mx-border rounded-2xl p-5 shadow-sm">
       <div className="flex items-center justify-between mb-4">
         <div>
-          <h3 className="text-sm font-bold text-white tracking-wide uppercase">
+          <h3 className="text-sm font-bold text-mx-text tracking-wide uppercase">
             MARINeX End-to-End Operational Pipeline
           </h3>
           <p className="text-xs text-mx-secondary">
@@ -109,7 +109,7 @@ export const DataPipelineFlow: React.FC = () => {
           return (
             <div
               key={st.step}
-              className={`relative p-3 rounded-xl bg-[#0a111e] border ${st.border} flex flex-col justify-between`}
+              className={`relative p-3 rounded-xl bg-mx-panel border ${st.border} flex flex-col justify-between`}
             >
               <div className="flex items-center justify-between mb-2">
                 <span className="text-[10px] font-mono font-bold text-mx-muted">
@@ -124,7 +124,7 @@ export const DataPipelineFlow: React.FC = () => {
 
               <div className="my-2">
                 <Icon className={`w-5 h-5 ${st.color} mb-1.5`} />
-                <h4 className="text-xs font-bold text-white leading-tight">
+                <h4 className="text-xs font-bold text-mx-text leading-tight">
                   {st.title}
                 </h4>
                 <p className="text-[10px] text-mx-secondary font-mono mt-0.5">
@@ -132,7 +132,7 @@ export const DataPipelineFlow: React.FC = () => {
                 </p>
               </div>
 
-              <div className="w-full h-1 bg-slate-800 rounded-full overflow-hidden mt-1">
+              <div className="w-full h-1 bg-mx-elevated rounded-full overflow-hidden mt-1">
                 <div className="h-full bg-emerald-400/80 w-full" />
               </div>
             </div>

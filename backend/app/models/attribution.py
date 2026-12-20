@@ -20,6 +20,17 @@ class VesselCandidate(Base):
     evidence = Column(JSON, default=list)  # list of strings
     metrics = Column(JSON, default=dict)  # closest_distance_km, time_delta_minutes, etc.
     recommendation = Column(String, default="")
+    run_id = Column(String, nullable=True, index=True)
+    event_id = Column(String, nullable=True, index=True)
+    drift_score = Column(Float, nullable=True)
+    ais_quality_score = Column(Float, nullable=True)
+    sar_match_score = Column(Float, nullable=True)
+    identity_score = Column(Float, nullable=True)
+    positive_evidence = Column(JSON, default=list)
+    contradictory_evidence = Column(JSON, default=list)
+    missing_evidence = Column(JSON, default=list)
+    uncertainty_tier = Column(String, default="MEDIUM_UNCERTAINTY")
+    algorithm_version = Column(String, default="attr_v1")
     evaluated_at = Column(DateTime, default=lambda: datetime.now(timezone.utc))
 
     slick = relationship("OilSlick", back_populates="candidates")

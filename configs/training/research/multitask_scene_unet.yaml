@@ -1,0 +1,23 @@
+schema: real_s1_research_experimental_v1
+status: experimental
+experiment_id_template: m2_scene_mil_unet_seed{seed}
+research_variant: M2
+model:
+  name: research_unet
+  variant_id: M2
+  in_channels: 2
+  num_classes: 1
+  base_features: 32
+  modules:
+    scene:
+      enabled: true
+      pooling: attention
+      num_classes: 3
+training:
+  loss: BCEWithDiceLoss
+  lambda_scene: 0.2
+  scene_supervision: bag_level_only
+  batch_size: 2
+gates:
+  require_v2_manifest_hash: true
+  require_v2_split_hash: true

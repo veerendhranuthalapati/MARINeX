@@ -151,6 +151,11 @@ export interface AISPoint {
   speed_over_ground_knots?: number;
   course_over_ground_deg?: number;
   distance_to_origin_km?: number;
+  is_interpolated?: boolean;
+  time_gap_seconds?: number;
+  interpolation_method?: string | null;
+  position_uncertainty_m?: number;
+  source_provider?: string;
 }
 
 export interface FactorBreakdown {
@@ -161,14 +166,15 @@ export interface FactorBreakdown {
 }
 
 export interface CandidateMetrics {
-  closest_distance_km: number;
-  time_delta_minutes: number;
+  closest_distance_km: number | null;
+  time_delta_minutes: number | null;
   trajectory_intersects_origin: boolean;
-  transit_speed_knots: number;
+  transit_speed_knots: number | null;
   speed_anomaly_detected: boolean;
 }
 
 export interface VesselCandidate {
+  data_provenance?: string;
   id: string;
   slick_id: string;
   vessel_id: string;
@@ -190,6 +196,26 @@ export interface VesselCandidate {
     time_delta_minutes?: number;
   };
   natural_language_explanation?: string;
+  positive_evidence?: string[];
+  contradictory_evidence?: string[];
+  missing_evidence?: string[];
+  uncertainty_tier?: string;
+  closest_approach_km?: number | null;
+  time_of_closest_approach_utc?: string | null;
+  cpa_is_interpolated?: boolean;
+  dwell_in_origin_minutes?: number;
+  track_coverage_ratio?: number;
+  drift_overlap_score?: number | null;
+  sar_match_status?: string;
+  v2_components?: {
+    spatial_compatibility: number;
+    temporal_compatibility: number;
+    drift_compatibility: number | null;
+    ais_data_quality: number;
+    movement_characteristics: number;
+    sar_ais_correspondence: number | null;
+    vessel_identity_reliability: number;
+  };
 }
 
 export interface Investigation {

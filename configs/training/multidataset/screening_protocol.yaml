@@ -1,0 +1,30 @@
+schema: multidataset_screening_v1
+seed: 42
+max_epochs: 12
+early_stopping_patience: 5
+primary_benchmark: REAL_S1_V2
+primary_validation: REAL_S1_V2 VAL
+forbid_locked_test: true
+forbid_test_for_development: true
+one_change_per_experiment: true
+one_gpu_process: true
+preserve_b0_checkpoint: experiments/real_s1/b0_real_s1_unet_seed42/checkpoints/checkpoint_best.pt
+loss: BCEWithDiceLoss for segmentation masks that exist
+do_not_fabricate:
+  - lookalike_pixel_masks
+  - csiro_pixel_masks
+  - dartis_box_as_segmentation
+  - artificial_vh_for_single_channel
+planned_source_weights:
+  REAL_S1_V2: 0.50
+  SYNTHETIC_MARINEX: 0.12
+  CSIRO_S1_OIL_NO_OIL: 0.13
+  DARTIS_2019: 0.13
+  SOS_SENTINEL_VV: 0.06
+  CANTARELL_2020: 0.06
+gpu_screening_status: NOT_LAUNCHED
+reason: >
+  M1 tiny-overfit passed in unit tests. M2-M8 were not started.
+  Oil versus non-oil in the REAL_S1 development split is perfectly predicted
+  by Zenodo record. CSIRO has no scene ids. SOS has no local test split.
+  Cantarell V3 and V3.3 are checkpoints on CANTARELL_2020, not extra images.

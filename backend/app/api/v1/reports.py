@@ -7,6 +7,7 @@ from app.repositories.slick_repo import SlickRepository
 from app.repositories.detection_run_repo import DetectionRunRepository
 from app.repositories.investigation_repo import InvestigationRepository
 from app.services.environmental.service import EnvironmentalService
+from app.services.environmental.demo_guard import require_demo_slick
 from app.services.environmental.quality import EnvironmentQualityChecker
 from app.services.data_quality.service import DataQualityService
 from app.services.reporting.generator import ReportGeneratorService
@@ -31,6 +32,7 @@ def generate_investigation_report(
     slick = SlickRepository.get_by_id(db, slick_id)
     if not slick:
         raise HTTPException(status_code=404, detail=f"Slick '{slick_id}' not found.")
+    require_demo_slick(db, slick)
 
     slick_schema = SlickResponse(
         id=slick.id,
@@ -93,6 +95,13 @@ def generate_investigation_report(
         conclusion=conclusion,
         conclusion_detail=conclusion_detail,
     )
+    report.executive_summary = "DEMO ONLY — this illustrative report uses synthetic forcing and sample AIS. It cannot support real-world attribution or enforcement action."
+    report.observed_facts = ["DEMO DATA: " + fact for fact in report.observed_facts]
+    report.model_predictions = ["DEMO DATA: " + prediction for prediction in report.model_predictions]
+    report.assumptions_and_limitations = ["Environmental forcing is a synthetic demo baseline, not reanalysis."] + [x for x in report.assumptions_and_limitations if "derived from reanalysis" not in x]
+    report.recommended_actions = ["Demo only: do not take operational enforcement action based on this report."]
+    report.conclusion = "DEMO_ONLY"
+    report.conclusion_detail = "Synthetic demo results do not support a real-world attribution conclusion."
 
     # Record report generation in investigation
     InvestigationRepository.create_or_update(

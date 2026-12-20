@@ -1,0 +1,15 @@
+# Comparative architecture screening on REAL_S1_V2 (not the frozen official B0 contract).
+# Use CLI: --epochs 15 --patience 5 with the same full_val selection as B0.
+# Official b0_real_s1_unet_frozen.yaml stays 50 / 8 while seed-42 reference run completes.
+schema: real_s1_research_screening_v1
+status: advisory
+training_screening:
+  epochs: 15
+  patience: 5
+  selection: full_val
+  rationale: >
+    Rank models by the same lexicographic VAL key as B0 with ~3x shorter wall time than 50 epochs.
+    Patience 5 allows several epochs without VAL improvement after a spike (B0 seed 42 peaked near epoch 18).
+  alternative_fast:
+    epochs: 12
+    patience: 4

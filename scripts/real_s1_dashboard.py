@@ -1172,6 +1172,8 @@ def status(exp: str) -> dict:
     log_tail = tail_lines(exp_dir / "logs" / "training.log", 40)
     done = any(ln.startswith("DONE in") for ln in log_tail)
     age = (now - last["t"]) if last else None
+    if not train_alive and not done and last and age is not None and age <= TELEMETRY_STALE_S:
+        train_alive = True
     state = derive_state(train_alive, sup_alive, done, age, last, log_tail)
     jobs = discover_jobs()
     any_job_running = any(j.get("status") == "running" for j in jobs)

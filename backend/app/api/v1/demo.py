@@ -133,7 +133,7 @@ def run_end_to_end_demo(db: Session = Depends(get_db)):
     seed_demo_data(db)
 
     # 2. Trigger detection
-    slicks = run_detection(scene_id="scene_s1a_20260301_arabian_sea_001", method="MOCK", db=db)
+    slicks = run_detection(scene_id="scene_s1a_20260301_arabian_sea_001", method="MOCK", incident_id="incident_sih26143_mumbai_offshore_001", db=db)
     if not slicks:
         slicks = SlickRepository.list_by_scene(db, "scene_s1a_20260301_arabian_sea_001")
     slick_id = slicks[0].id

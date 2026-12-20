@@ -32,6 +32,7 @@ class VesselCandidateResponse(BaseModel):
     evidence: List[str]
     recommendation: str
     evaluated_at: datetime
+    data_provenance: str = "DEMO_DATA"
 
     model_config = ConfigDict(from_attributes=True)
 
@@ -60,6 +61,7 @@ class AttributionResultsResponse(BaseModel):
         "with the drift hindcast. They do NOT represent definitive legal proof or calibrated probability of liability."
     )
     candidates: List[VesselCandidateResponse]
+    data_provenance: str = "UNSPECIFIED"
     conclusion: str = (
         "CANDIDATE_IDENTIFIED"
     )

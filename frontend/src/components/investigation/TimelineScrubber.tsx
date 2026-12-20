@@ -28,11 +28,11 @@ export const TimelineScrubber: React.FC<TimelineScrubberProps> = ({
   }, [isTimelinePlaying, timelineHours, maxHours, setTimelineHours]);
 
   return (
-    <div className="w-full bg-[#080e1a]/95 border border-mx-border rounded-xl p-3 shadow-xl backdrop-blur-md select-none">
-      <div className="flex items-center justify-between mb-2">
+    <div className="drift-timeline w-full bg-mx-bg border border-mx-border rounded-xl p-3 shadow-sm select-none">
+      <div className="drift-timeline-header flex items-center justify-between mb-2">
         <div className="flex items-center gap-2">
           <Clock className="w-4 h-4 text-cyan-400" />
-          <span className="text-xs font-bold text-white tracking-wide uppercase">
+          <span className="text-xs font-bold text-mx-text tracking-wide uppercase">
             Lagrangian Drift Hindcast Timeline
           </span>
           <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-cyan-950 text-cyan-300 border border-cyan-500/30">
@@ -49,8 +49,8 @@ export const TimelineScrubber: React.FC<TimelineScrubberProps> = ({
             </span>
             <span className="text-[10px] text-mx-secondary font-mono block">
               {timelineHours === 0
-                ? 'Current Observed Slick'
-                : `Reconstructed Source at -${timelineHours}h`}
+                ? 'Selected slick at acquisition'
+                : `Simulated position at -${timelineHours.toFixed(1)}h`}
             </span>
           </div>
         </div>
@@ -59,7 +59,7 @@ export const TimelineScrubber: React.FC<TimelineScrubberProps> = ({
       <div className="relative w-full flex items-center gap-3 py-1">
         <button
           onClick={toggleTimelinePlay}
-          className="w-8 h-8 rounded-lg bg-cyan-600 hover:bg-cyan-500 text-white flex items-center justify-center transition-all shadow-md shadow-cyan-600/30 shrink-0"
+          className="w-8 h-8 rounded-lg bg-mx-selected text-mx-text border border-mx-border flex items-center justify-center transition-all shrink-0"
           title={isTimelinePlaying ? 'Pause Replay' : 'Play Drift Hindcast'}
         >
           {isTimelinePlaying ? <Pause className="w-4 h-4" /> : <Play className="w-4 h-4 ml-0.5" />}
@@ -67,7 +67,7 @@ export const TimelineScrubber: React.FC<TimelineScrubberProps> = ({
 
         <button
           onClick={() => setTimelineHours(0)}
-          className="p-1.5 rounded-lg bg-mx-bg border border-mx-border text-mx-secondary hover:text-white transition-colors shrink-0"
+          className="p-1.5 rounded-lg bg-mx-bg border border-mx-border text-mx-secondary hover:text-mx-text transition-colors shrink-0"
           title="Jump to Observation Time (T0)"
         >
           <RotateCcw className="w-3.5 h-3.5" />
@@ -81,25 +81,25 @@ export const TimelineScrubber: React.FC<TimelineScrubberProps> = ({
             step={step}
             value={timelineHours}
             onChange={(e) => setTimelineHours(parseFloat(e.target.value))}
-            className="w-full h-2 bg-slate-800 rounded-lg appearance-none cursor-pointer accent-cyan-400 focus:outline-none"
+            className="w-full h-2 bg-mx-elevated rounded-lg appearance-none cursor-pointer accent-black focus:outline-none"
           />
         </div>
 
         <button
           onClick={() => setTimelineHours(maxHours)}
-          className="p-1.5 rounded-lg bg-mx-bg border border-mx-border text-mx-secondary hover:text-white transition-colors shrink-0"
-          title="Jump to Max Hindcast Window (T - 6h)"
+          className="p-1.5 rounded-lg bg-mx-bg border border-mx-border text-mx-secondary hover:text-mx-text transition-colors shrink-0"
+          title={`Jump to Max Hindcast Window (T - ${maxHours}h)`}
         >
           <FastForward className="w-3.5 h-3.5" />
         </button>
       </div>
 
-      <div className="flex justify-between text-[10px] font-mono text-mx-muted pt-1 px-14">
+      <div className="drift-timeline-ticks flex justify-between text-[10px] font-mono text-mx-muted pt-1 px-14">
         <span>T0 (0h)</span>
-        <span>-1.5h</span>
-        <span>-3.0h (Mean Origin)</span>
-        <span>-4.5h</span>
-        <span>-6.0h (Max Release)</span>
+        <span>-{(maxHours * 0.25).toFixed(1)}h</span>
+        <span>-{(maxHours * 0.5).toFixed(1)}h</span>
+        <span>-{(maxHours * 0.75).toFixed(1)}h</span>
+        <span>-{maxHours.toFixed(1)}h</span>
       </div>
     </div>
   );

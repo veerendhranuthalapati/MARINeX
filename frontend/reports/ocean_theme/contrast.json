@@ -1,0 +1,103 @@
+{
+  "extremes": {
+    "darkest": [
+      6,
+      14,
+      26
+    ],
+    "lightest": [
+      13,
+      32,
+      50
+    ]
+  },
+  "lowest": [
+    {
+      "view": "overview",
+      "text": "CATALOGUE LAYER",
+      "color": "rgba(255, 255, 255, 0.6)",
+      "layers": [
+        "rgba(10, 20, 32, 0.58)",
+        "rgb(13, 26, 39)",
+        "rgba(10, 20, 32, 0.58)",
+        "rgba(10, 20, 32, 0.58)",
+        "rgb(7, 18, 28)",
+        "rgb(7, 18, 28)"
+      ],
+      "fontSize": 10,
+      "fontWeight": "700",
+      "ratio": 7.027863768209535,
+      "need": 4.5,
+      "pass": true
+    },
+    {
+      "view": "overview",
+      "text": "API connected",
+      "color": "rgba(255, 255, 255, 0.6)",
+      "layers": [
+        "rgba(10, 20, 32, 0.58)",
+        "rgba(10, 20, 32, 0.58)",
+        "rgba(10, 20, 32, 0.58)",
+        "rgb(7, 18, 28)",
+        "rgb(7, 18, 28)"
+      ],
+      "fontSize": 11,
+      "fontWeight": "400",
+      "ratio": 7.128260984754937,
+      "need": 4.5,
+      "pass": true
+    },
+    {
+      "view": "overview",
+      "text": "·",
+      "color": "rgba(255, 255, 255, 0.6)",
+      "layers": [
+        "rgba(10, 20, 32, 0.58)",
+        "rgba(10, 20, 32, 0.58)",
+        "rgba(10, 20, 32, 0.58)",
+        "rgb(7, 18, 28)",
+        "rgb(7, 18, 28)"
+      ],
+      "fontSize": 11,
+      "fontWeight": "400",
+      "ratio": 7.128260984754937,
+      "need": 4.5,
+      "pass": true
+    },
+    {
+      "view": "overview",
+      "text": "06:17:40 UTC",
+      "color": "rgba(255, 255, 255, 0.6)",
+      "layers": [
+        "rgba(10, 20, 32, 0.58)",
+        "rgba(10, 20, 32, 0.58)",
+        "rgba(10, 20, 32, 0.58)",
+        "rgb(7, 18, 28)",
+        "rgb(7, 18, 28)"
+      ],
+      "fontSize": 11,
+      "fontWeight": "400",
+      "ratio": 7.128260984754937,
+      "need": 4.5,
+      "pass": true
+    },
+    {
+      "view": "overview",
+      "text": "slick_scene_s1a_2026_001 · 12/19/2026, 6",
+      "color": "rgba(255, 255, 255, 0.6)",
+      "layers": [
+        "rgba(10, 20, 32, 0.58)",
+        "rgba(10, 20, 32, 0.58)",
+        "rgba(10, 20, 32, 0.58)",
+        "rgb(7, 18, 28)",
+        "rgb(7, 18, 28)"
+      ],
+      "fontSize": 10,
+      "fontWeight": "400",
+      "ratio": 7.128260984754937,
+      "need": 4.5,
+      "pass": true
+    }
+  ],
+  "failing": []
+}

@@ -9,36 +9,83 @@ import {
   Activity,
 } from 'lucide-react';
 import { MarineXApi } from '../services/api';
-import { Incident, Investigation, OilSlick } from '../types';
-import { useMarinexStore } from '../store/useMarinexStore';
+import { Incident, Investigation, OilSlick, SatelliteScene } from '../types';
 import { cn } from '../utils/cn';
+import { isDemoScenario, loadDemoSlickIds } from '../utils/demoRecords';
+import { HonestyBadge } from '../components/ui/HonestyBadge';
+import { PipelineStepper, type PipelineStep } from '../components/overview/PipelineStepper';
+import { OverviewMapCard } from '../components/overview/OverviewMapCard';
+import { MapWorkbench } from '../components/map/MapWorkbench';
+import { PIPELINE_EVENT } from '../config/theme';
+import { useMarinexStore } from '../store/useMarinexStore';
+import './overview-workspace.css';
 
 export const DashboardPage: React.FC = () => {
-  const { incidentStatus } = useMarinexStore();
+  const { mapLayers, toggleMapLayer } = useMarinexStore();
+  const [imageryEnabled, setImageryEnabled] = useState(true);
   const [apiOk, setApiOk] = useState<boolean | null>(null);
   const [incidents, setIncidents] = useState<Incident[]>([]);
   const [investigations, setInvestigations] = useState<Investigation[]>([]);
-  const [slickCount, setSlickCount] = useState(0);
+  const [slicks, setSlicks] = useState<OilSlick[]>([]);
+  const [scenes, setScenes] = useState<SatelliteScene[]>([]);
+  const [vesselCount, setVesselCount] = useState<number | null>(null);
+  const [driftReady, setDriftReady] = useState<boolean | null>(null);
+  const [evidenceReady, setEvidenceReady] = useState<boolean | null>(null);
+  const [demoSlickIds, setDemoSlickIds] = useState<Set<string>>(new Set());
   const [loading, setLoading] = useState(true);
+  const [lastSync, setLastSync] = useState<string | null>(null);
+  const [available, setAvailable] = useState({ incidents: false, investigations: false, slicks: false, scenes: false });
 
   const load = useCallback(async () => {
     setLoading(true);
     try {
-      const [health, rawIncidents, invs, slicks] = await Promise.all([
+      const [health, rawIncidents, invs, rawSlicks, rawScenes, vessels] = await Promise.all([
         MarineXApi.checkHealth().then(() => true).catch(() => false),
-        MarineXApi.getIncidents().catch(() => [] as Incident[]),
-        MarineXApi.getInvestigations().catch(() => [] as Investigation[]),
-        MarineXApi.getSlicks().catch(() => [] as OilSlick[]),
+        MarineXApi.getIncidents().catch(() => null),
+        MarineXApi.getInvestigations().catch(() => null),
+        MarineXApi.getSlicks().catch(() => null),
+        MarineXApi.getScenes().catch(() => null),
+        MarineXApi.getVessels().catch(() => null),
       ]);
       setApiOk(health);
-      let list = rawIncidents;
-      if (!list.length) {
-        await MarineXApi.runDemoPipeline().catch(() => undefined);
-        list = await MarineXApi.getIncidents().catch(() => []);
+      setAvailable({
+        incidents: rawIncidents !== null,
+        investigations: invs !== null,
+        slicks: rawSlicks !== null,
+        scenes: rawScenes !== null,
+      });
+      const nextIncidents = rawIncidents ?? [];
+      const nextSlicks = rawSlicks ?? [];
+      setIncidents(nextIncidents);
+      setInvestigations(invs ?? []);
+      setSlicks(nextSlicks);
+      setScenes(rawScenes ?? []);
+      setVesselCount(vessels ? vessels.length : null);
+      if (health) setLastSync(new Date().toISOString());
+      setDemoSlickIds(await loadDemoSlickIds(nextIncidents));
+
+      const firstIncident = nextIncidents[0];
+      const firstSlick = nextSlicks[0];
+      if (firstSlick) {
+        try {
+          await MarineXApi.getDriftSimulation(firstSlick.id);
+          setDriftReady(true);
+        } catch {
+          setDriftReady(false);
+        }
+      } else {
+        setDriftReady(false);
       }
-      setIncidents(list);
-      setInvestigations(invs);
-      setSlickCount(slicks.length);
+      if (firstIncident) {
+        try {
+          const evidence = await MarineXApi.getIncidentEvidence(firstIncident.id);
+          setEvidenceReady(Array.isArray(evidence) ? evidence.length > 0 : Boolean(evidence));
+        } catch {
+          setEvidenceReady(false);
+        }
+      } else {
+        setEvidenceReady(false);
+      }
     } finally {
       setLoading(false);
     }
@@ -48,15 +95,76 @@ export const DashboardPage: React.FC = () => {
     void load();
   }, [load]);
 
-  const metrics = useMemo(
-    () => [
-      { label: 'Open investigations', value: investigations.length || incidents.length },
-      { label: 'Detections tracked', value: slickCount },
-      { label: 'Platform status', value: apiOk ? 'Operational' : apiOk === false ? 'Degraded' : '—' },
-      { label: 'Incident priority', value: incidentStatus },
-    ],
-    [investigations.length, incidents.length, slickCount, apiOk, incidentStatus]
+  const realIncidents = useMemo(
+    () => incidents.filter((incident) => !isDemoScenario(incident.scenario)),
+    [incidents]
   );
+  const realInvestigations = useMemo(
+    () => investigations.filter((investigation) => !demoSlickIds.has(investigation.slick_id)),
+    [investigations, demoSlickIds]
+  );
+  const demoInvestigations = useMemo(
+    () => investigations.filter((investigation) => demoSlickIds.has(investigation.slick_id)),
+    [investigations, demoSlickIds]
+  );
+  const realSlickCount = Math.max(0, slicks.length - demoSlickIds.size);
+
+  const steps: PipelineStep[] = [
+    {
+      id: 'discover',
+      label: 'Discover',
+      to: '/satellite-discovery',
+      state: !available.scenes ? 'needs-input' : scenes.length > 0 ? 'done' : 'not-run',
+      detail: !available.scenes ? 'Scene list unavailable' : scenes.length > 0 ? `${scenes.length} stored scene(s)` : 'No scenes stored',
+    },
+    {
+      id: 'detect',
+      label: 'Detect',
+      to: '/detection',
+      state: !available.slicks ? 'needs-input' : slicks.length > 0 ? 'done' : 'not-run',
+      detail: !available.slicks
+        ? 'Detection list unavailable'
+        : slicks.length === 0
+          ? 'No detections yet'
+          : realSlickCount === 0
+            ? `${slicks.length} labeled demo slick(s)`
+            : `${slicks.length} stored slick(s)`,
+    },
+    {
+      id: 'drift',
+      label: 'Drift',
+      to: '/intelligence/drift',
+      state: driftReady ? 'done' : slicks.length === 0 ? 'needs-input' : 'not-run',
+      detail: !available.slicks ? 'Detection list unavailable' : driftReady ? 'Stored drift result' : slicks.length === 0 ? 'Needs a detection' : 'No drift result stored',
+    },
+    {
+      id: 'ais',
+      label: 'AIS',
+      to: '/intelligence/ais',
+      state: vesselCount === null ? 'needs-input' : vesselCount > 0 ? 'done' : 'not-run',
+      detail: vesselCount === null ? 'Vessel list unavailable' : vesselCount > 0 ? `${vesselCount} stored vessel(s)` : 'No vessels stored',
+    },
+    {
+      id: 'attribute',
+      label: 'Attribute',
+      to: '/intelligence/attribution',
+      state: !available.investigations ? 'needs-input' : investigations.length > 0 ? 'done' : 'not-run',
+      detail: !available.investigations
+        ? 'Investigation list unavailable'
+        : investigations.length === 0
+          ? 'No attribution run stored'
+          : realInvestigations.length === 0
+            ? `${investigations.length} labeled demo case(s)`
+            : `${investigations.length} stored case(s)`,
+    },
+    {
+      id: 'evidence',
+      label: 'Evidence',
+      to: '/evidence',
+      state: evidenceReady ? 'done' : incidents.length === 0 ? 'needs-input' : 'not-run',
+      detail: !available.incidents ? 'Incident list unavailable' : evidenceReady ? 'Evidence records stored' : incidents.length === 0 ? 'Needs an incident' : 'No evidence records stored',
+    },
+  ];
 
   const quickLinks = [
     { to: '/investigations', label: 'Investigations', desc: 'Search and open case dossiers', icon: FolderSearch },
@@ -66,41 +174,75 @@ export const DashboardPage: React.FC = () => {
   ];
 
   return (
-    <div className="space-y-10 max-w-5xl">
-      <header className="space-y-2">
-        <p className="text-[11px] font-mono uppercase tracking-widest text-mx-muted">Command centre</p>
-        <h1 className="text-3xl font-heading font-semibold text-mx-text tracking-tight">
-          Maritime intelligence overview
-        </h1>
-        <p className="text-sm text-mx-secondary max-w-2xl">
-          A concise read on system health, active investigations, and where to continue analysis. Open a dedicated
-          workspace when you need maps, SAR, or attribution detail.
-        </p>
+    <MapWorkbench title="Overview and map settings" map={<OverviewMapCard scenes={scenes} slicks={slicks} loading={loading} scenesAvailable={available.scenes} slicksAvailable={available.slicks} demoSlickIds={demoSlickIds} imageryEnabled={imageryEnabled} onImageryChange={setImageryEnabled} />}>
+      <div className="workspace-overview overview-side">
+      <header className="overview-side-header">
+        <p className="overview-side-kicker">MARINeX / COMMAND CENTRE</p>
+        <h1>Maritime overview<span>.</span></h1>
+        <p>Explore your area of interest and continue your analysis.</p>
       </header>
 
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-        {metrics.map((m) => (
-          <div key={m.label} className="mx-card">
-            <p className="text-[10px] font-mono uppercase tracking-wider text-mx-muted">{m.label}</p>
-            <p className="mt-2 text-xl font-heading font-semibold text-mx-text tabular-nums">
-              {loading ? '…' : m.value}
-            </p>
-          </div>
-        ))}
+      <section className="overview-side-section" aria-label="Platform summary"><div className="overview-side-section-heading"><h2>At a glance</h2><span>LIVE WORKSPACE</span></div>
+      <div className="overview-metrics-grid">
+        <MetricCard
+          label="Open investigations"
+          loading={loading}
+          empty={!available.investigations ? 'Investigation data is unavailable.' : realInvestigations.length === 0 ? 'No real investigations yet' : null}
+          value={available.investigations ? String(realInvestigations.length) : '—'}
+          action={realInvestigations.length === 0 ? { to: '/investigations', label: 'Open investigations' } : undefined}
+        />
+        <MetricCard
+          label="Detections tracked"
+          loading={loading}
+          empty={!available.slicks ? 'Detection data is unavailable.' : realSlickCount === 0 ? 'No detections yet' : null}
+          value={available.slicks ? String(realSlickCount) : '—'}
+          action={realSlickCount === 0 ? { run: true, label: 'Run pipeline' } : undefined}
+        />
+        <MetricCard
+          label="Platform status"
+          loading={loading}
+          empty={apiOk === false ? 'Backend unreachable' : null}
+          value={apiOk ? 'Operational' : apiOk === false ? 'Degraded' : '—'}
+        />
+        <MetricCard
+          label="Incident priority"
+          loading={loading}
+          empty={!available.incidents ? 'Incident data is unavailable.' : realIncidents.length === 0 ? 'No real incidents yet' : null}
+          value={['CRITICAL', 'HIGH', 'MEDIUM', 'LOW'].find((p) => realIncidents.some((incident) => incident.priority_level?.toUpperCase() === p)) ?? '—'}
+          action={realIncidents.length === 0 ? { to: '/detection', label: 'Open Detection' } : undefined}
+        />
       </div>
+      </section>
 
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-8">
-        <section className="space-y-4">
+      <section className="overview-side-section overview-layer-settings" aria-label="Map settings">
+        <div className="overview-side-section-heading"><h2>Map layers</h2><span>DISPLAY</span></div>
+        <label><span><strong>Satellite context imagery</strong><small>{import.meta.env.VITE_ARCGIS_API_KEY?.trim() ? 'Esri World Imagery, with NASA fallback' : 'NASA fallback · ArcGIS key needed for Esri'}</small></span><input type="checkbox" checked={imageryEnabled} onChange={(event) => setImageryEnabled(event.target.checked)} /></label>
+        <label><span><strong>Stored slick geometries</strong><small>Georeferenced scenes only</small></span><input type="checkbox" checked={mapLayers.observedSlicks} onChange={() => toggleMapLayer('observedSlicks')} /></label>
+        <label><span><strong>NASA GIBS context</strong><small>Context imagery, not SAR</small></span><input type="checkbox" checked={mapLayers.nasaGibsOverlay} onChange={() => toggleMapLayer('nasaGibsOverlay')} /></label>
+        <p>Additional layer controls are available on the map.</p>
+      </section>
+
+      <section className="overview-side-section"><div className="overview-side-section-heading"><h2>Analysis workflow</h2><span>STAGES</span></div>
+        {loading ? <div className="wx-skeleton" style={{ height: 72 }} /> : <PipelineStepper steps={steps} />}
+      </section>
+
+        <section className="overview-side-section space-y-4">
           <div className="flex items-center justify-between">
             <h2 className="text-sm font-heading font-semibold text-mx-text">Recent investigations</h2>
-            <Link to="/investigations" className="text-xs text-mx-primary hover:underline">
+            <Link to="/investigations" className="text-xs hover:underline">
               View all
             </Link>
           </div>
-          <RecentInvestigationsList loading={loading} investigations={investigations} incidents={incidents} />
+          {(!loading && !available.investigations && !available.incidents) ? <p className="text-sm text-mx-muted">Investigation data is unavailable.</p> : <RecentInvestigationsList loading={loading} investigations={realInvestigations} incidents={realIncidents} />}
+          {!loading && demoInvestigations.length > 0 && (
+            <div className="space-y-2">
+              <p className="text-xs text-mx-muted">Labeled demo records. These are not a real spill investigation.</p>
+              <RecentInvestigationsList loading={false} investigations={demoInvestigations} incidents={[]} demo />
+            </div>
+          )}
         </section>
 
-        <section className="space-y-4">
+        <section className="overview-side-section space-y-4">
           <h2 className="text-sm font-heading font-semibold text-mx-text">Quick access</h2>
           <div className="space-y-2">
             {quickLinks.map((q) => {
@@ -109,7 +251,7 @@ export const DashboardPage: React.FC = () => {
                 <Link
                   key={q.to}
                   to={q.to}
-                  className="flex items-center gap-3 p-4 rounded-lg border border-mx-border bg-mx-surface hover:bg-mx-panel transition-colors group"
+                  className="overview-quick-link flex items-center gap-3 p-4 rounded-xl border border-mx-border bg-mx-surface hover:bg-mx-panel transition-colors group"
                 >
                   <div className="p-2 rounded-md bg-mx-panel text-mx-primary">
                     <Icon className="w-4 h-4" />
@@ -124,38 +266,79 @@ export const DashboardPage: React.FC = () => {
             })}
           </div>
         </section>
-      </div>
-
-      <section className="mx-panel p-5">
+      <section className="overview-side-section overview-activity">
         <div className="flex items-start gap-3">
-          <Activity className="w-4 h-4 text-mx-primary mt-0.5" />
+          <Activity className="w-4 h-4 mt-0.5" />
           <div className="space-y-1 text-sm">
             <p className="font-medium text-mx-text">Recent activity</p>
             <p className="text-mx-muted text-xs font-mono">
               {loading
                 ? 'Loading pipeline state…'
                 : apiOk
-                  ? `Last sync: ${new Date().toISOString().slice(0, 19)}Z · ${incidents.length} incident record(s) on API`
-                  : 'Backend unreachable — start the FastAPI service on port 8000.'}
+                  ? `Last sync: ${lastSync ? `${lastSync.slice(0, 19)}Z` : '—'} · ${realIncidents.length} real incident record(s), ${incidents.length - realIncidents.length} demo record(s)`
+                  : 'Backend unreachable — check the local service connection.'}
             </p>
           </div>
         </div>
       </section>
-    </div>
+      </div>
+    </MapWorkbench>
   );
 };
+
+function MetricCard({
+  label,
+  loading,
+  empty,
+  value,
+  action,
+}: {
+  label: string;
+  loading: boolean;
+  empty: string | null;
+  value: string;
+  action?: { to?: string; run?: boolean; label: string };
+}) {
+  return (
+    <div className="mx-card overview-metric">
+      <p className="text-[10px] font-mono uppercase tracking-wider text-mx-muted">{label}</p>
+      {loading ? (
+        <div className="wx-skeleton mt-3" style={{ height: 28 }} />
+      ) : empty ? (
+        <div className="mt-2 space-y-2">
+          <HonestyBadge kind="NOT RUN" />
+          <p className="text-sm text-mx-text">{empty}</p>
+          {action?.run && (
+            <button type="button" className="mx-btn-ghost" onClick={() => window.dispatchEvent(new Event(PIPELINE_EVENT))}>
+              {action.label}
+            </button>
+          )}
+          {action?.to && (
+            <Link to={action.to} className="text-xs underline">
+              {action.label}
+            </Link>
+          )}
+        </div>
+      ) : (
+        <p className="mt-2 text-xl font-heading font-semibold text-mx-text tabular-nums">{value}</p>
+      )}
+    </div>
+  );
+}
 
 function RecentInvestigationsList({
   loading,
   investigations,
   incidents,
+  demo = false,
 }: {
   loading: boolean;
   investigations: Investigation[];
   incidents: Incident[];
+  demo?: boolean;
 }) {
   if (loading) {
-    return <p className="text-sm text-mx-muted font-mono">Loading…</p>;
+    return <div className="wx-skeleton" style={{ height: 88 }} />;
   }
   const rows =
     investigations.length > 0
@@ -175,9 +358,10 @@ function RecentInvestigationsList({
         }));
 
   if (!rows.length) {
+    if (demo) return null;
     return (
       <p className="text-sm text-mx-muted">
-        No investigations yet. Use <span className="text-mx-sand">Run pipeline</span> in the header to seed demo data.
+        No real investigation is stored. An empty list is not a completed attribution. Golden Ray has no slick-attribution run. The header can still start a labeled demo.
       </p>
     );
   }
@@ -196,16 +380,19 @@ function RecentInvestigationsList({
                 {row.ref} · {row.updated ? new Date(row.updated).toLocaleString() : '—'}
               </p>
             </div>
-            <span
-              className={cn(
-                'text-[10px] font-mono uppercase px-2 py-0.5 rounded border shrink-0',
-                row.status?.toLowerCase().includes('open') || row.status === 'CRITICAL'
-                  ? 'border-mx-borderActive text-mx-primary'
-                  : 'border-mx-border text-mx-muted'
-              )}
-            >
-              {row.status}
-            </span>
+            <div className="flex items-center gap-2 shrink-0">
+              <HonestyBadge kind={demo ? 'DEMO' : 'REAL'} />
+              <span
+                className={cn(
+                  'text-[10px] font-mono uppercase px-2 py-0.5 rounded border',
+                  row.status?.toLowerCase().includes('open') || row.status === 'CRITICAL'
+                    ? 'border-mx-borderActive text-mx-text'
+                    : 'border-mx-border text-mx-muted'
+                )}
+              >
+                {row.status}
+              </span>
+            </div>
           </Link>
         </li>
       ))}

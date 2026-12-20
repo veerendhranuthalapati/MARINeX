@@ -1,10 +1,10 @@
 import sys
-import os
 from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
+from sqlalchemy.pool import StaticPool
 
 # Ensure backend directory is in python sys.path
 backend_path = Path(__file__).resolve().parent.parent
@@ -15,33 +15,26 @@ from app.core.database import Base, get_db
 import app.models  # noqa: F401 - register all domain models
 from app.main import app
 
-TEST_DB_FILE = backend_path / "test_marinex.db"
-SQLALCHEMY_TEST_DATABASE_URL = f"sqlite:///{TEST_DB_FILE}"
+# In-memory SQLite shared across the test session (avoids stale on-disk schema files).
+SQLALCHEMY_TEST_DATABASE_URL = "sqlite://"
 
 engine = create_engine(
     SQLALCHEMY_TEST_DATABASE_URL,
     connect_args={"check_same_thread": False},
+    poolclass=StaticPool,
 )
 TestingSessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
 
 
 @pytest.fixture(scope="session", autouse=True)
 def setup_test_database():
-    """Create test database schema before test run, delete after run."""
-    if TEST_DB_FILE.exists():
-        try:
-            os.remove(TEST_DB_FILE)
-        except OSError:
-            pass
+    """Create full schema once per pytest session."""
+    import app.models  # noqa: F401 — ensure DriftSimulation and all tables register
 
+    Base.metadata.drop_all(bind=engine)
     Base.metadata.create_all(bind=engine)
     yield
     Base.metadata.drop_all(bind=engine)
-    if TEST_DB_FILE.exists():
-        try:
-            os.remove(TEST_DB_FILE)
-        except OSError:
-            pass
 
 
 @pytest.fixture(scope="function")

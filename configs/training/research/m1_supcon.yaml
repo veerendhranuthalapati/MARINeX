@@ -1,0 +1,107 @@
+schema: real_s1_research_experimental_v1
+
+status: experimental
+
+experiment_id_template: m1_supcon_unet_seed{seed}
+
+research_variant: M1
+
+dataset:
+
+  version: REAL_S1_V1
+
+  manifest: data/manifests/REAL_S1_V1.csv
+
+  split_file: data/splits/real_s1_v1_split.json
+
+  preprocessing: P0_clip_-50_10
+
+  locked_test_policy: excluded_from_training_and_selection
+
+model:
+
+  name: research_unet
+
+  variant_id: M1
+
+  in_channels: 2
+
+  num_classes: 1
+
+  base_features: 32
+
+  modules:
+
+    contrastive:
+
+      enabled: true
+
+      projection_dim: 128
+
+      hidden_dim: 256
+
+      temperature: 0.07
+
+      use_queue: true
+
+      queue_size: 4096
+
+    scene:
+
+      enabled: false
+
+    boundary:
+
+      enabled: false
+
+    candidate:
+
+      enabled: false
+
+training:
+
+  loss: BCEWithDiceLoss
+
+  dice_mode: per_sample
+
+  lambda_contrastive: 0.1
+
+  lambda_scene: 0.0
+
+  lambda_boundary: 0.0
+
+  two_view_contrastive: true
+
+  queue_enabled: true
+
+  optimizer: adamw
+
+  optimizer_param_groups: legacy
+
+  lr: 0.001
+
+  weight_decay: 0.0001
+
+  batch_size: 2
+
+  grad_accumulation: 1
+
+  amp: false
+
+  epochs: 50
+
+  selection: full_val
+
+  gradient_diag_every: 50
+
+gates:
+
+  forbid_test_locked_test_for_selection: true
+
+disabled:
+
+  scene_head: not_used_in_M1
+
+  boundary_head: not_used_in_M1
+
+  candidate_head: not_used_in_M1

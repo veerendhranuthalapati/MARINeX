@@ -269,7 +269,7 @@ def c0_train_argv(root: Path, hardneg: Path) -> List[str]:
         "--hard-negative-fraction", "0.5",
         "--worker-seed-fix",
         "--selection", "full_val",
-        "--val-epoch-subset", "120", "--val-full-on-best",
+        # Full 386-scene VAL every epoch for official selection (Stage C; no 120-scene subset).
         "--max-pos-weight", "0", "--pos-weight", "-1",
         "--dice-mode", "per_sample", "--brightness-db", "0",
         "--eval-chunk-size", "4", "--eval-sync-every", "2",

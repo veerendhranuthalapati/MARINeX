@@ -1,0 +1,174 @@
+{
+  "results": [
+    {
+      "name": "screenshots written",
+      "ok": true,
+      "detail": "ocean/light × 1440/390 × views + palette + home mix"
+    },
+    {
+      "name": "contrast lowest five recorded",
+      "ok": true,
+      "detail": "7.03 overview \"CATALOGUE LAYER\" | 7.13 overview \"API connected\" | 7.13 overview \"·\" | 7.13 overview \"06:17:40 UTC\" | 7.13 overview \"slick_scene_s1a_2026_001 · 12/19/2026, 6\""
+    },
+    {
+      "name": "contrast failures",
+      "ok": true,
+      "detail": "0 failing of 705"
+    },
+    {
+      "name": "axe ocean",
+      "ok": true,
+      "detail": "0 serious/critical"
+    },
+    {
+      "name": "axe light",
+      "ok": true,
+      "detail": "0 serious/critical"
+    },
+    {
+      "name": "overflow 320 /app",
+      "ok": true
+    },
+    {
+      "name": "overflow 320 /research",
+      "ok": true
+    },
+    {
+      "name": "overflow 320 /detection",
+      "ok": true
+    },
+    {
+      "name": "overflow 320 /evidence",
+      "ok": true
+    },
+    {
+      "name": "overflow 320 /settings",
+      "ok": true
+    },
+    {
+      "name": "overflow 390 /app",
+      "ok": true
+    },
+    {
+      "name": "overflow 390 /research",
+      "ok": true
+    },
+    {
+      "name": "overflow 390 /detection",
+      "ok": true
+    },
+    {
+      "name": "overflow 390 /evidence",
+      "ok": true
+    },
+    {
+      "name": "overflow 390 /settings",
+      "ok": true
+    },
+    {
+      "name": "overflow 768 /app",
+      "ok": true
+    },
+    {
+      "name": "overflow 768 /research",
+      "ok": true
+    },
+    {
+      "name": "overflow 768 /detection",
+      "ok": true
+    },
+    {
+      "name": "overflow 768 /evidence",
+      "ok": true
+    },
+    {
+      "name": "overflow 768 /settings",
+      "ok": true
+    },
+    {
+      "name": "overflow 1024 /app",
+      "ok": true
+    },
+    {
+      "name": "overflow 1024 /research",
+      "ok": true
+    },
+    {
+      "name": "overflow 1024 /detection",
+      "ok": true
+    },
+    {
+      "name": "overflow 1024 /evidence",
+      "ok": true
+    },
+    {
+      "name": "overflow 1024 /settings",
+      "ok": true
+    },
+    {
+      "name": "overflow 1440 /app",
+      "ok": true
+    },
+    {
+      "name": "overflow 1440 /research",
+      "ok": true
+    },
+    {
+      "name": "overflow 1440 /detection",
+      "ok": true
+    },
+    {
+      "name": "overflow 1440 /evidence",
+      "ok": true
+    },
+    {
+      "name": "overflow 1440 /settings",
+      "ok": true
+    },
+    {
+      "name": "overflow 2560 /app",
+      "ok": true
+    },
+    {
+      "name": "overflow 2560 /research",
+      "ok": true
+    },
+    {
+      "name": "overflow 2560 /detection",
+      "ok": true
+    },
+    {
+      "name": "overflow 2560 /evidence",
+      "ok": true
+    },
+    {
+      "name": "overflow 2560 /settings",
+      "ok": true
+    },
+    {
+      "name": "image blocked fallback",
+      "ok": true
+    },
+    {
+      "name": "reduced-motion screenshot",
+      "ok": true,
+      "detail": "no motion"
+    },
+    {
+      "name": "reduced-transparency solid panels",
+      "ok": true,
+      "detail": "rgb(13, 26, 39) blur=none"
+    },
+    {
+      "name": "no-backdrop-filter fallback screenshot",
+      "ok": true,
+      "detail": "solid #0d1a27 panels"
+    },
+    {
+      "name": "light text diff",
+      "ok": false,
+      "detail": "evidence, settings"
+    }
+  ],
+  "failed": 1
+}

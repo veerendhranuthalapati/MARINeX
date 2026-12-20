@@ -1,0 +1,29 @@
+pilot_id: global_pilot_001
+incident_id: golden_ray_2019
+incident_name: "M/V Golden Ray, St. Simons Sound"
+data_root: "C:/Users/veere/marinex_data/pilots/global_pilot_001"
+
+# min_lon, min_lat, max_lon, max_lat
+bbox: [-81.7, 30.9, -81.1, 31.4]
+
+ais:
+  provider: noaa_marinecadastre
+  dataset: "AIS_2019_09_08"
+  source_url: "https://coast.noaa.gov/htdata/CMSP/AISDataHandler/2019/AIS_2019_09_08.zip"
+  zip_member: AIS_2019_09_08.csv
+  sha256: f25f4c046fdb7a9e8ab4f8e9bf676e6139276b967f6e44f795bef0e6682a23c7
+  license: "US government public domain"
+  source_provider_id: noaa_marinecadastre_2019_09_08
+
+target_vessel:
+  name: "GOLDEN RAY"
+  mmsi_registry: 538007762
+  # Present on the USCG hearing exhibit. Absent from the position messages.
+  imo_external: 9775816
+  imo_applied_to_observations: false
+
+sentinel1:
+  product_id: S1A_IW_GRDH_1SDV_20190908T112519_20190908T112544_028929_0347A9_4E9A
+  download_url: "https://datapool.asf.alaska.edu/GRD_HD/SA/S1A_IW_GRDH_1SDV_20190908T112519_20190908T112544_028929_0347A9_4E9A.zip"
+  expected_start_utc: "2019-09-08T11:25:19Z"
+  expected_stop_utc: "2019-09-08T11:25:44Z"

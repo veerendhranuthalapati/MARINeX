@@ -1,19 +1,19 @@
-/** Shared Recharts axis, grid, and tooltip styling for dark intelligence UI */
+/** Shared Recharts axis, grid, and tooltip styling. Colours come from theme tokens. */
 export const MX_CHART = {
   margin: { top: 8, right: 12, left: 0, bottom: 4 },
-  gridStroke: 'rgba(53, 213, 245, 0.12)',
-  axisStroke: 'rgba(99, 117, 141, 0.6)',
-  tick: { fill: '#91A6C2', fontSize: 10, fontFamily: 'JetBrains Mono, monospace' },
+  gridStroke: 'var(--chart-grid)',
+  axisStroke: 'var(--chart-axis)',
+  tick: { fill: 'var(--chart-axis)', fontSize: 10, fontFamily: 'JetBrains Mono, monospace' },
   tooltip: {
     contentStyle: {
-      background: '#091426',
-      border: '1px solid rgba(53, 213, 245, 0.22)',
+      background: 'var(--panel-strong)',
+      border: '1px solid var(--border)',
       borderRadius: 8,
       fontSize: 11,
       fontFamily: 'JetBrains Mono, monospace',
-      color: '#EAF2FF',
+      color: 'var(--text)',
     },
-    labelStyle: { color: '#91A6C2' },
+    labelStyle: { color: 'var(--text-3)' },
   },
-  line: { stroke: '#35D5F5', strokeWidth: 2, dot: false },
+  line: { stroke: 'var(--info)', strokeWidth: 2, dot: false },
 } as const;

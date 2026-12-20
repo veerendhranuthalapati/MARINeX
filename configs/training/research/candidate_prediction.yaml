@@ -1,0 +1,14 @@
+schema: real_s1_research_experimental_v1
+status: experimental
+experiment_id_template: m9_candidate_unet_seed{seed}
+research_variant: M9
+model:
+  name: research_unet
+  variant_id: M9
+  modules:
+    candidate:
+      enabled: true
+      supervision_mode: mask_boxes
+training:
+  loss: BCEWithDiceLoss
+  lambda_region: 0.1

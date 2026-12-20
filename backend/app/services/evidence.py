@@ -11,7 +11,7 @@ from typing import Any, Dict, Optional
 from datetime import datetime, timezone
 from app.core.status import StatusLabel, DataQuality, make_provenance
 from app.schemas.evidence import EvidenceRecordCreate
-from app.repositories.evidence_repo import EvidenceRepository
+from app.repositories.evidence_repo import EvidenceRepository, json_safe
 from app.core.logging import logger
 
 
@@ -103,18 +103,19 @@ class EvidenceService:
             "wind_v_mps": env.wind.v_component_mps if hasattr(env, "wind") else None,
             "current_u_mps": env.ocean_current.u_component_mps if hasattr(env, "ocean_current") else None,
             "current_v_mps": env.ocean_current.v_component_mps if hasattr(env, "ocean_current") else None,
-            "provider": getattr(env, "provider", "MOCK"),
+            "provider": getattr(env, "source", "UNKNOWN"),
             "quality": quality.value if hasattr(quality, "value") else str(quality),
         }
+        demo = (getattr(env, "raw_data", None) or {}).get("quality") == "DEMO_FALLBACK"
         return cls._record(
             db,
-            incident_id=incident_id, stage="ENVIRONMENT", source="ERA5/CMEMS",
-            source_version="v1", status_label=StatusLabel.SIMULATED.value,
+            incident_id=incident_id, stage="ENVIRONMENT", source=env_value["provider"],
+            source_version="v1", status_label=(StatusLabel.DEMO_DATA.value if demo else StatusLabel.SIMULATED.value),
             confidence=0.7, timestamp=timestamp or datetime.now(timezone.utc),
             title="Environmental conditions (wind + current)",
             summary=f"Environment provider {env_value['provider']} with quality {env_value['quality']}.",
             value=env_value,
-            provenance=make_provenance(source="ERA5/CMEMS", source_version="v1",
+            provenance=make_provenance(source=env_value["provider"], source_version="v1",
                                        processing_stage="environment", config={"provider": env_value["provider"]}),
             related_entity_type="slick", related_entity_id=slick_id,
         )
@@ -122,18 +123,23 @@ class EvidenceService:
     @classmethod
     def record_drift(cls, db, *, incident_id: str, slick_id: str, sim, timestamp: Optional[datetime] = None) -> Any:
         origin = sim.probable_origin_centroid if hasattr(sim, "probable_origin_centroid") else None
+        demo = (getattr(sim, "parameters", None) or {}).get("data_provenance") == "DEMO_DATA"
         return cls._record(
             db,
             incident_id=incident_id, stage="DRIFT", source=sim.model_name,
-            source_version="v1", status_label=StatusLabel.SIMULATED.value,
+            source_version="v1", status_label=(StatusLabel.DEMO_DATA.value if demo else StatusLabel.SIMULATED.value),
             confidence=0.7, timestamp=timestamp or datetime.now(timezone.utc),
             title=f"Drift {'hindcast' if sim.direction == 'HINDCAST' else 'forecast'} simulation",
             summary=f"Lagrangian drift simulation from slick centroid -> probable origin "
                     f"{origin} at {getattr(sim, 'probable_origin_time', None)}.",
-            value={"direction": sim.direction, "origin_centroid": origin,
-                   "origin_time": getattr(sim, "probable_origin_time", None),
-                   "model": sim.model_name, "parameters": getattr(sim, "parameters", {}),
-                   "uncertainty": getattr(sim, "uncertainty", {})},
+            value=json_safe({
+                "direction": sim.direction,
+                "origin_centroid": origin,
+                "origin_time": getattr(sim, "probable_origin_time", None),
+                "model": sim.model_name,
+                "parameters": getattr(sim, "parameters", {}),
+                "uncertainty": getattr(sim, "uncertainty", {}),
+            }),
             provenance=make_provenance(source=sim.model_name, source_version="v1",
                                        processing_stage="drift", config={"direction": sim.direction}),
             related_entity_type="slick", related_entity_id=slick_id,
@@ -141,16 +147,16 @@ class EvidenceService:
 
     @classmethod
     def record_ais(cls, db, *, incident_id: str, slick_id: str, vessel_count: int,
-                   query_window: Dict[str, Any], timestamp: Optional[datetime] = None) -> Any:
+                   query_window: Dict[str, Any], timestamp: Optional[datetime] = None, demo: bool = False) -> Any:
         return cls._record(
             db,
-            incident_id=incident_id, stage="AIS", source="MarineCadastre AIS",
-            source_version="v1", status_label=StatusLabel.TRACKED.value,
+            incident_id=incident_id, stage="AIS", source="SAMPLE_DATA" if demo else "MarineCadastre AIS",
+            source_version="v1", status_label=StatusLabel.DEMO_DATA.value if demo else StatusLabel.TRACKED.value,
             confidence=0.9, timestamp=timestamp or datetime.now(timezone.utc),
             title="AIS trajectory correlation window",
             summary=f"{vessel_count} vessel trajectory reports found in spatial-temporal window.",
             value={"vessel_count": vessel_count, **query_window},
-            provenance=make_provenance(source="MarineCadastre AIS", source_version="v1",
+            provenance=make_provenance(source="SAMPLE_DATA" if demo else "MarineCadastre AIS", source_version="v1",
                                        processing_stage="ais", config=query_window),
             related_entity_type="slick", related_entity_id=slick_id,
         )
@@ -159,10 +165,11 @@ class EvidenceService:
     def record_attribution(cls, db, *, incident_id: str, slick_id: str, results,
                            timestamp: Optional[datetime] = None) -> Any:
         top = results.candidates[0] if results.candidates else None
+        demo = getattr(results, "data_provenance", None) == "DEMO_DATA"
         return cls._record(
             db,
             incident_id=incident_id, stage="CANDIDATE", source="MARINeX-Attribution",
-            source_version="v1", status_label=StatusLabel.CANDIDATE.value,
+            source_version="v1", status_label=StatusLabel.DEMO_DATA.value if demo else StatusLabel.CANDIDATE.value,
             confidence=top.overall_score / 100.0 if top else 0.0,
             timestamp=timestamp or datetime.now(timezone.utc),
             title="Vessel attribution ranking",

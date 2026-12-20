@@ -1,0 +1,100 @@
+doc,line,command
+AGENTS.md,59,"- Tests: `& "".venv\Scripts\python.exe"" -m pytest ml\tests -q`"
+AGENTS.md,93,- Docker daemon and PostGIS were offline during prior sessions; verify before relying on
+PROJECT_STATUS.md,14,"| Language/toolchain | Python 3.13.3 (backend/ML), TypeScript 5.7.3 + React 18 (frontend) |"
+PROJECT_STATUS.md,45,| Deployment | Docker compose files exist; **Docker daemon not running on this machine** → containers not verified locally. Local dev = uvicorn + Vite. |
+PROJECT_STATUS.md,109,│   ├── Dockerfile                # node build + nginx serve (nginx.conf present)
+PROJECT_STATUS.md,195,DB[(SQLite marinex.db — dev; PostGIS via docker-compose — NOT run locally)]
+PROJECT_STATUS.md,324,"`backend/marinex.db` when uvicorn runs there, `./marinex.db` at repo root for"
+PROJECT_STATUS.md,325,scripts). PostGIS/PostgreSQL available 100% via docker-compose but **not run
+PROJECT_STATUS.md,749,| USE_POSTGIS | true when using docker PostGIS | optional |
+PROJECT_STATUS.md,759,## 28. DOCKER STATUS
+PROJECT_STATUS.md,765,- **Status: NOT EXECUTED locally.** Docker CLI 29.6.2 present but the daemon
+PROJECT_STATUS.md,766,is offline (`failed to connect to the docker API...`). No container build or
+PROJECT_STATUS.md,775,"| Backend | `python -m pytest backend/tests -q` | **35** | 0 | incl. DUCKDB-free AIS, drift, attribution, E2E, demo cases, geometry, quality/uncertainty |"
+PROJECT_STATUS.md,776,"| ML/data | `python -m pytest ml/tests -q` | **19** | 0 | ais_schema, duckdb engine, manifests, ML units |"
+PROJECT_STATUS.md,788,| Backend import/start | **PASS** (FastAPI app imports; 35 API tests pass; uvicorn root reached in tests) |
+PROJECT_STATUS.md,790,| Docker build | **NOT RUN** (daemon offline) |
+PROJECT_STATUS.md,814,| 3 | Docker not verifiable locally | **MEDIUM** | Deployment | Dockerized PostGIS deployment unvalidated | daemon offline (`Docker Desktop` not running) | Start daemon; run `docker compose up --build`; validate PostGIS path |
+PROJECT_STATUS.md,857,"documented (react-router-dom 7.x breaking major, deferred). Python CVEs not"
+PROJECT_STATUS.md,897,1. Start Docker daemon; run `docker compose up --build`; validate PostGIS path
+PROJECT_STATUS.md,941,.venv\Scripts\python -m pytest backend/tests -q     # 35 passed
+PROJECT_STATUS.md,942,.venv\Scripts\python -m pytest ml/tests -q          # 19 passed
+PROJECT_STATUS.md,943,cd frontend; npm run build                          # PASS (tsc + vite)
+PROJECT_STATUS.md,944,.venv\Scripts\python scripts/seed_demo_data.py      # then:
+PROJECT_STATUS.md,945,.venv\Scripts\python scripts/run_pipeline_cli.py    # E2E SUCCESS
+PROJECT_STATUS.md,978,| Docker | UNVERIFIED locally | LOW | files exist; daemon offline |
+README.md,139,- Python 3.12+ (tested on Python 3.13)
+README.md,141,- Docker & Docker Compose (optional for local SQLite mode)
+README.md,147,pip install -r backend/requirements.txt
+README.md,152,python -m venv .venv
+README.md,153,.venv\Scripts\pip install -r ml/requirements.txt     # or: make install-ml
+README.md,158,python -m pytest backend/tests -v                     # backend suite
+README.md,159,.venv\Scripts\python -m pytest ml/tests -v            # ML and data suite
+README.md,164,".venv\Scripts\python -m ml.data_audit.audit_dataset --datasets p,e"
+README.md,165,.venv\Scripts\python scripts/data_status.py
+README.md,170,python scripts/seed_demo_data.py
+README.md,171,python scripts/run_pipeline_cli.py
+README.md,176,uvicorn app.main:app --app-dir backend --reload --port 8000
+README.md,183,npm install
+README.md,184,npm run dev
+README.md,196,### Option B: Docker Compose (PostGIS + Backend + Frontend)
+README.md,200,docker compose up --build -d
+README.md,260,.venv\Scripts\python ml/train.py --config configs/training/unet_plus_plus.yaml
+README.md,261,.venv\Scripts\python ml/evaluate.py --checkpoint models/best_model/marinex_unet_plus_plus_v1.pt --model unet_plus_plus --threshold 0.55
+README.md,264,.venv\Scripts\python ml/explain.py --checkpoint models/checkpoints/segformer_primary_best.pt --model segformer \
+README.md,269,.venv\Scripts\python scripts/prepare_ais.py --input data/samples/sample_ais_trajectories.csv --output data/processed/ais/partitions \
+README.md,271,.venv\Scripts\python scripts/benchmark_ais.py   # -> reports/ais_benchmark.json
+docs/AIS_PIPELINE.md,36,.venv\Scripts\python scripts/prepare_ais.py \
+docs/CURRENT_STATE.md,13,"| Backend Python (FastAPI) | Historical release gate recorded 35/35 passing. On December 20, 105 tests were collected only. |"
+docs/CURRENT_STATE.md,73,- SQLite is the default local store (full PostGIS via Docker Compose).
+docs/DATASETS.md,53,python scripts/data_status.py                 # catalog table
+docs/DATASETS.md,54,"python -m ml.data_audit.audit_dataset --datasets p,e   # integrity + leakage audit"
+docs/DEPENDENCY_AUDIT.md,34,| uvicorn | latest | ASGI server |
+docs/DEPENDENCY_AUDIT.md,46,| pytest | latest | Test framework |
+docs/DEPENDENCY_AUDIT.md,62,| Node (frontend) | 22-alpine | Frontend build |
+docs/DEPENDENCY_AUDIT.md,63,| Python (backend) | 3.13-slim | Backend runtime |
+docs/DEPENDENCY_AUDIT.md,67,- Docker images use official base images
+docs/EARTHDATA_SETUP.md,41,4. Install Python deps: `pip install -r backend/requirements-earthdata.txt`
+docs/FINAL_ARCHITECTURE.md,66,at `backend/` when running uvicorn — rebuild stale DBs via
+docs/FINAL_EXPERIMENT_PROTOCOL.md,140,"- Version pins: Python 3.13, torch 2.14.0 (CPU build), numpy/sklearn/opencv per"
+docs/MARINEX_PROJECT_PROGRESS.md,24,"- Operator env: Python `3.13.3` (`.venv`), torch `2.14.0+cpu`, 16 CPU cores,"
+docs/MARINEX_PROJECT_PROGRESS.md,81,| PostGIS / PostgreSQL | 🔴 | `USE_POSTGIS=false` default; Docker daemon offline; NOT verified |
+docs/MARINEX_PROJECT_PROGRESS.md,283,"& "".venv\Scripts\python.exe"" -m pytest ml\tests -q            # 26 passed"
+docs/MARINEX_PROJECT_PROGRESS.md,284,"& "".venv\Scripts\python.exe"" -m pytest backend\tests -q       # 35 passed"
+docs/MARINEX_PROJECT_PROGRESS.md,301,| `docker-compose.yml` (db/backend/frontend) | 🔴 Docker daemon offline; **NOT verified** |
+docs/MARINEX_PROJECT_PROGRESS.md,361,"- OpenDrift integration, PostGIS, Docker compose, Colab notebook, full AIS day-archive."
+docs/MARINEX_PROJECT_PROGRESS.md,400,"& "".venv\Scripts\python.exe"" -m pytest ml\tests -q"
+docs/MARINEX_PROJECT_PROGRESS.md,401,"& "".venv\Scripts\python.exe"" -m pytest backend\tests -q"
+docs/ML.md,22,.venv\Scripts\python ml/train.py --config configs/training/unet_plus_plus.yaml
+docs/ML.md,23,.venv\Scripts\python ml/train.py --config configs/training/segformer.yaml
+docs/ML.md,34,.venv\Scripts\python ml/evaluate.py \
+docs/ML.md,103,.venv\Scripts\python -m pytest ml/tests -q
+docs/ML_EXPLAINABILITY.md,21,.venv\Scripts\python ml/explain.py \
+docs/ML_V2_OVERNIGHT_CHECKLIST.md,19,.\.venv312\Scripts\python.exe scripts\ml_v2_thermal_config_test.py
+docs/ML_V2_OVERNIGHT_CHECKLIST.md,20,.\.venv312\Scripts\python.exe scripts\ml_v2_phase09_sos_baseline_train.py --preflight-only
+docs/ML_V2_OVERNIGHT_CHECKLIST.md,70,".\.venv312\Scripts\python.exe scripts\ml_v2_clear_thermal_latch.py --authorize ""your note"""
+docs/ML_V2_PHASE014_EXTERNAL_VALIDATION_REPORT.md,204,& .venv\Scripts\python.exe scripts\ml_v2_phase14_external_validation.py --device cpu
+docs/QUALITY_GATE.md,136,python -m pytest backend/tests -v
+docs/QUALITY_GATE.md,137,cd frontend && npx tsc --noEmit && npm run build
+docs/REAL_S1_A2_PRELAUNCH.md,62,- Neither checkpoint gets near global precision 0.70. Look-alike false positives make up 91 % of all FP pixels.
+docs/REAL_S1_A2_PRELAUNCH.md,140,"- Command-line flags can only make these limits stricter. Looser values raise an error, and a unit test checks this."
+docs/REAL_S1_CUDA_STABILITY_REPORT.md,9,access violations** (not Python exceptions). Two distinct fault classes are
+docs/REAL_S1_CUDA_STABILITY_REPORT.md,31,| Python | 3.13.3150.1013 |
+docs/REAL_S1_CUDA_STABILITY_REPORT.md,162,"| Python 3.13.3 (`\.venv`) | numpy 2.2.0, torch 2.14.0+cu126 | 11 files × 7 stages = 77 | 77 | 0 | 0 | 0 | 0 |"
+docs/REAL_S1_CUDA_STABILITY_REPORT.md,163,"| Python 3.12.3 (`\.venv312`) | numpy 2.5.3, torch 2.14.0+cpu | 11 files × 7 stages = 77 | 77 | 0 | 0 | 0 | 0 |"
+docs/REAL_S1_CUDA_STABILITY_REPORT.md,217,### 8.6 PHASE 6 — Python 3.12 MARINeX env smoke (fresh `\.venv312`)
+docs/REAL_S1_CUDA_STABILITY_REPORT.md,277,"| Python 3.13 (.venv) | 3.13.3; torch 2.14.0+cu126 (cuda 12.6, cuda_available=True); numpy 2.2.0 |"
+docs/REAL_S1_CUDA_STABILITY_REPORT.md,278,| Python 3.12 (.venv312) | 3.12.3; torch 2.14.0+cpu (no CUDA by design); numpy 2.5.3 |
+docs/REAL_S1_OFFICIAL_MODEL_SELECTION.md,20,python scripts/real_s1_eval_checkpoint.py --experiment full_20261105_slow_seed42 --checkpoint checkpoint_best.pt
+docs/REAL_S1_ROUND1_ANALYSIS.md,59,"- **The constant does no harm to learning,** because it has no gradient. It does make the"
+docs/REAL_S1_ROUND1_ANALYSIS.md,70,"| **Batch-level Dice** (sum I, S, G over the batch) | B=2: 0.795, **50.9 % of batches all-empty**; B=8: 0.715 (5.7 % all-empty); B=16: 0.702 (0.2 %) | Mixed batches: FP on empty crops enters S and is penalised. All-empty batches: still a constant. | At the current B=2, half the batches keep the dead constant. It only works at B≥8, which couples the"
+docs/SECURITY_AUDIT.md,55,- `git ls-files` + pattern grep; `npm audit --omit=dev`; `npm run build`; backend + ML pytest runs.
+docs/SIH26143_PIPELINE.md,48,..\.venv312\Scripts\python.exe scripts\run_sih26143_synthetic_demo.py
+docs/SIH26143_TESTING.md,7,..\.venv312\Scripts\python.exe -m pytest tests/test_mask_characterization.py tests/test_ais_ingestion.py tests/test_end_to_end_synthetic.py tests/test_pipeline_orchestration.py tests/test_geometry.py tests/test_drift_service.py tests/test_attribution_scoring.py -q
+docs/SIH26143_TESTING.md,9,..\.venv312\Scripts\python.exe -m pytest tests --ignore=tests/test_incident_pipeline.py -q
+docs/VESSEL_ATTRIBUTION_RUNBOOK.md,30,..\.venv312\Scripts\python.exe -m pytest tests/test_vessel_attribution_v2.py tests/test_mask_characterization.py tests/test_ais_ingestion.py tests/test_end_to_end_synthetic.py tests/test_pipeline_orchestration.py tests/test_geometry.py tests/test_drift_service.py tests/test_attribution_scoring.py tests/test_ais_provider.py tests/test_uncertainty_an
+docs/VESSEL_ATTRIBUTION_RUNBOOK.md,34,.venv312\Scripts\python.exe -m pytest ml\tests\test_attribution_eval.py -v
+docs/VESSEL_ATTRIBUTION_RUNBOOK.md,38,npm run build
+docs/VESSEL_ATTRIBUTION_RUNBOOK.md,45,.venv312\Scripts\python.exe scripts\run_vessel_attribution_v2_demo.py
+docs/VESSEL_ATTRIBUTION_RUNBOOK.md,57,npm run dev

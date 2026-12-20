@@ -1,0 +1,774 @@
+[
+  {
+    "folder": ".venv",
+    "bytes": 4952709805.0
+  },
+  {
+    "folder": ".venv312",
+    "bytes": 5452330277.0
+  },
+  {
+    "folder": ".bin",
+    "bytes": 43505.0
+  },
+  {
+    "folder": ".vite",
+    "bytes": 13477444.0
+  },
+  {
+    "folder": ".vite-temp",
+    "bytes": null
+  },
+  {
+    "folder": "@alloc",
+    "bytes": 16601.0
+  },
+  {
+    "folder": "@babel",
+    "bytes": 8532442.0
+  },
+  {
+    "folder": "@dimforge",
+    "bytes": null
+  },
+  {
+    "folder": "@esbuild",
+    "bytes": 10617862.0
+  },
+  {
+    "folder": "@jridgewell",
+    "bytes": 449666.0
+  },
+  {
+    "folder": "@mapbox",
+    "bytes": 118198.0
+  },
+  {
+    "folder": "@maplibre",
+    "bytes": 11513144.0
+  },
+  {
+    "folder": "@mediapipe",
+    "bytes": null
+  },
+  {
+    "folder": "@monogrid",
+    "bytes": null
+  },
+  {
+    "folder": "@napi-rs",
+    "bytes": null
+  },
+  {
+    "folder": "@nodelib",
+    "bytes": 60377.0
+  },
+  {
+    "folder": "@react-leaflet",
+    "bytes": null
+  },
+  {
+    "folder": "@react-spring",
+    "bytes": null
+  },
+  {
+    "folder": "@react-three",
+    "bytes": null
+  },
+  {
+    "folder": "@remix-run",
+    "bytes": 2759859.0
+  },
+  {
+    "folder": "@rolldown",
+    "bytes": 26450.0
+  },
+  {
+    "folder": "@rollup",
+    "bytes": 4766275.0
+  },
+  {
+    "folder": "@tanstack",
+    "bytes": null
+  },
+  {
+    "folder": "@turf",
+    "bytes": null
+  },
+  {
+    "folder": "@tweenjs",
+    "bytes": null
+  },
+  {
+    "folder": "@types",
+    "bytes": 3536480.0
+  },
+  {
+    "folder": "@use-gesture",
+    "bytes": null
+  },
+  {
+    "folder": "@vitejs",
+    "bytes": 60271.0
+  },
+  {
+    "folder": "agent-base",
+    "bytes": 34582.0
+  },
+  {
+    "folder": "any-promise",
+    "bytes": 22195.0
+  },
+  {
+    "folder": "anymatch",
+    "bytes": 9654.0
+  },
+  {
+    "folder": "arg",
+    "bytes": 13665.0
+  },
+  {
+    "folder": "asynckit",
+    "bytes": 27362.0
+  },
+  {
+    "folder": "autoprefixer",
+    "bytes": 201655.0
+  },
+  {
+    "folder": "axe-core",
+    "bytes": 3437349.0
+  },
+  {
+    "folder": "axios",
+    "bytes": 1983343.0
+  },
+  {
+    "folder": "baseline-browser-mapping",
+    "bytes": 134964.0
+  },
+  {
+    "folder": "bidi-js",
+    "bytes": 171249.0
+  },
+  {
+    "folder": "binary-extensions",
+    "bytes": 5030.0
+  },
+  {
+    "folder": "braces",
+    "bytes": 44635.0
+  },
+  {
+    "folder": "browserslist",
+    "bytes": 71515.0
+  },
+  {
+    "folder": "call-bind-apply-helpers",
+    "bytes": 15952.0
+  },
+  {
+    "folder": "camelcase-css",
+    "bytes": 4051.0
+  },
+  {
+    "folder": "caniuse-lite",
+    "bytes": 1459992.0
+  },
+  {
+    "folder": "chokidar",
+    "bytes": 102334.0
+  },
+  {
+    "folder": "clsx",
+    "bytes": 8555.0
+  },
+  {
+    "folder": "combined-stream",
+    "bytes": 11514.0
+  },
+  {
+    "folder": "commander",
+    "bytes": 93231.0
+  },
+  {
+    "folder": "convert-source-map",
+    "bytes": 15854.0
+  },
+  {
+    "folder": "cssesc",
+    "bytes": 17488.0
+  },
+  {
+    "folder": "csstype",
+    "bytes": 1253449.0
+  },
+  {
+    "folder": "d3-array",
+    "bytes": 163730.0
+  },
+  {
+    "folder": "d3-color",
+    "bytes": 61152.0
+  },
+  {
+    "folder": "d3-ease",
+    "bytes": 34629.0
+  },
+  {
+    "folder": "d3-format",
+    "bytes": 42342.0
+  },
+  {
+    "folder": "d3-interpolate",
+    "bytes": 69687.0
+  },
+  {
+    "folder": "d3-path",
+    "bytes": 20858.0
+  },
+  {
+    "folder": "d3-scale",
+    "bytes": 174363.0
+  },
+  {
+    "folder": "d3-shape",
+    "bytes": 247267.0
+  },
+  {
+    "folder": "d3-time",
+    "bytes": 64483.0
+  },
+  {
+    "folder": "d3-time-format",
+    "bytes": 85603.0
+  },
+  {
+    "folder": "d3-timer",
+    "bytes": 18405.0
+  },
+  {
+    "folder": "debug",
+    "bytes": 42793.0
+  },
+  {
+    "folder": "decimal.js-light",
+    "bytes": 218255.0
+  },
+  {
+    "folder": "delayed-stream",
+    "bytes": 8021.0
+  },
+  {
+    "folder": "didyoumean",
+    "bytes": 17255.0
+  },
+  {
+    "folder": "dlv",
+    "bytes": 5802.0
+  },
+  {
+    "folder": "dom-helpers",
+    "bytes": 126584.0
+  },
+  {
+    "folder": "dunder-proto",
+    "bytes": 13003.0
+  },
+  {
+    "folder": "electron-to-chromium",
+    "bytes": 200523.0
+  },
+  {
+    "folder": "es-define-property",
+    "bytes": 10217.0
+  },
+  {
+    "folder": "es-errors",
+    "bytes": 12324.0
+  },
+  {
+    "folder": "es-object-atoms",
+    "bytes": 11967.0
+  },
+  {
+    "folder": "es-set-tostringtag",
+    "bytes": 14544.0
+  },
+  {
+    "folder": "esbuild",
+    "bytes": 135343.0
+  },
+  {
+    "folder": "escalade",
+    "bytes": 12385.0
+  },
+  {
+    "folder": "eventemitter3",
+    "bytes": 37967.0
+  },
+  {
+    "folder": "fast-equals",
+    "bytes": 290956.0
+  },
+  {
+    "folder": "fast-glob",
+    "bytes": 110530.0
+  },
+  {
+    "folder": "fastq",
+    "bytes": 50569.0
+  },
+  {
+    "folder": "fill-range",
+    "bytes": 16743.0
+  },
+  {
+    "folder": "follow-redirects",
+    "bytes": 30614.0
+  },
+  {
+    "folder": "form-data",
+    "bytes": 83901.0
+  },
+  {
+    "folder": "fraction.js",
+    "bytes": 147709.0
+  },
+  {
+    "folder": "framer-motion",
+    "bytes": 4830823.0
+  },
+  {
+    "folder": "function-bind",
+    "bytes": 31427.0
+  },
+  {
+    "folder": "gensync",
+    "bytes": 28891.0
+  },
+  {
+    "folder": "get-intrinsic",
+    "bytes": 46542.0
+  },
+  {
+    "folder": "get-proto",
+    "bytes": 10840.0
+  },
+  {
+    "folder": "gl-matrix",
+    "bytes": 780912.0
+  },
+  {
+    "folder": "glob-parent",
+    "bytes": 7719.0
+  },
+  {
+    "folder": "gopd",
+    "bytes": 9869.0
+  },
+  {
+    "folder": "has-symbols",
+    "bytes": 23409.0
+  },
+  {
+    "folder": "has-tostringtag",
+    "bytes": 17603.0
+  },
+  {
+    "folder": "hasown",
+    "bytes": 10332.0
+  },
+  {
+    "folder": "https-proxy-agent",
+    "bytes": 26008.0
+  },
+  {
+    "folder": "internmap",
+    "bytes": 10470.0
+  },
+  {
+    "folder": "is-binary-path",
+    "bytes": 3078.0
+  },
+  {
+    "folder": "is-core-module",
+    "bytes": 38558.0
+  },
+  {
+    "folder": "is-extglob",
+    "bytes": 6217.0
+  },
+  {
+    "folder": "is-glob",
+    "bytes": 13609.0
+  },
+  {
+    "folder": "is-number",
+    "bytes": 9615.0
+  },
+  {
+    "folder": "jiti",
+    "bytes": 2003102.0
+  },
+  {
+    "folder": "js-tokens",
+    "bytes": 15069.0
+  },
+  {
+    "folder": "jsesc",
+    "bytes": 32280.0
+  },
+  {
+    "folder": "json-stringify-pretty-compact",
+    "bytes": 7412.0
+  },
+  {
+    "folder": "json5",
+    "bytes": 235198.0
+  },
+  {
+    "folder": "kdbush",
+    "bytes": 39122.0
+  },
+  {
+    "folder": "lilconfig",
+    "bytes": 17959.0
+  },
+  {
+    "folder": "lines-and-columns",
+    "bytes": 5386.0
+  },
+  {
+    "folder": "lodash",
+    "bytes": 1413741.0
+  },
+  {
+    "folder": "loose-envify",
+    "bytes": 5814.0
+  },
+  {
+    "folder": "lru-cache",
+    "bytes": 15714.0
+  },
+  {
+    "folder": "lucide-react",
+    "bytes": 34823720.0
+  },
+  {
+    "folder": "maplibre-gl",
+    "bytes": 20482284.0
+  },
+  {
+    "folder": "math-intrinsics",
+    "bytes": 17323.0
+  },
+  {
+    "folder": "merge2",
+    "bytes": 8897.0
+  },
+  {
+    "folder": "micromatch",
+    "bytes": 56599.0
+  },
+  {
+    "folder": "mime-db",
+    "bytes": 205539.0
+  },
+  {
+    "folder": "mime-types",
+    "bytes": 18272.0
+  },
+  {
+    "folder": "minimist",
+    "bytes": 54477.0
+  },
+  {
+    "folder": "motion",
+    "bytes": 717776.0
+  },
+  {
+    "folder": "motion-dom",
+    "bytes": 3481102.0
+  },
+  {
+    "folder": "motion-utils",
+    "bytes": 95114.0
+  },
+  {
+    "folder": "ms",
+    "bytes": 6721.0
+  },
+  {
+    "folder": "murmurhash-js",
+    "bytes": 6344.0
+  },
+  {
+    "folder": "mz",
+    "bytes": 9773.0
+  },
+  {
+    "folder": "nanoid",
+    "bytes": 25198.0
+  },
+  {
+    "folder": "node-releases",
+    "bytes": 61737.0
+  },
+  {
+    "folder": "normalize-path",
+    "bytes": 9219.0
+  },
+  {
+    "folder": "object-assign",
+    "bytes": 5493.0
+  },
+  {
+    "folder": "object-hash",
+    "bytes": 58857.0
+  },
+  {
+    "folder": "path-parse",
+    "bytes": 4511.0
+  },
+  {
+    "folder": "pbf",
+    "bytes": 90141.0
+  },
+  {
+    "folder": "picocolors",
+    "bytes": 6373.0
+  },
+  {
+    "folder": "picomatch",
+    "bytes": 90605.0
+  },
+  {
+    "folder": "pirates",
+    "bytes": 12564.0
+  },
+  {
+    "folder": "playwright",
+    "bytes": 5110164.0
+  },
+  {
+    "folder": "playwright-core",
+    "bytes": 14151675.0
+  },
+  {
+    "folder": "postcss",
+    "bytes": 218290.0
+  },
+  {
+    "folder": "postcss-import",
+    "bytes": 30855.0
+  },
+  {
+    "folder": "postcss-js",
+    "bytes": 8849.0
+  },
+  {
+    "folder": "postcss-load-config",
+    "bytes": 22654.0
+  },
+  {
+    "folder": "postcss-nested",
+    "bytes": 13962.0
+  },
+  {
+    "folder": "postcss-selector-parser",
+    "bytes": 192118.0
+  },
+  {
+    "folder": "postcss-value-parser",
+    "bytes": 27193.0
+  },
+  {
+    "folder": "potpack",
+    "bytes": 8467.0
+  },
+  {
+    "folder": "prop-types",
+    "bytes": 118491.0
+  },
+  {
+    "folder": "protocol-buffers-schema",
+    "bytes": 68888.0
+  },
+  {
+    "folder": "proxy-from-env",
+    "bytes": 15643.0
+  },
+  {
+    "folder": "queue-microtask",
+    "bytes": 8367.0
+  },
+  {
+    "folder": "quickselect",
+    "bytes": 5287.0
+  },
+  {
+    "folder": "react",
+    "bytes": 318101.0
+  },
+  {
+    "folder": "react-dom",
+    "bytes": 4513549.0
+  },
+  {
+    "folder": "react-is",
+    "bytes": 24013.0
+  },
+  {
+    "folder": "react-refresh",
+    "bytes": 58408.0
+  },
+  {
+    "folder": "react-router",
+    "bytes": 858280.0
+  },
+  {
+    "folder": "react-router-dom",
+    "bytes": 902176.0
+  },
+  {
+    "folder": "react-smooth",
+    "bytes": 308681.0
+  },
+  {
+    "folder": "react-transition-group",
+    "bytes": 244028.0
+  },
+  {
+    "folder": "read-cache",
+    "bytes": 4328.0
+  },
+  {
+    "folder": "readdirp",
+    "bytes": 20472.0
+  },
+  {
+    "folder": "recharts",
+    "bytes": 4650058.0
+  },
+  {
+    "folder": "recharts-scale",
+    "bytes": 162004.0
+  },
+  {
+    "folder": "require-from-string",
+    "bytes": 3422.0
+  },
+  {
+    "folder": "resolve",
+    "bytes": 165440.0
+  },
+  {
+    "folder": "resolve-protobuf-schema",
+    "bytes": 5243.0
+  },
+  {
+    "folder": "reusify",
+    "bytes": 11696.0
+  },
+  {
+    "folder": "rollup",
+    "bytes": 2858394.0
+  },
+  {
+    "folder": "run-parallel",
+    "bytes": 6563.0
+  },
+  {
+    "folder": "scheduler",
+    "bytes": 93383.0
+  },
+  {
+    "folder": "semver",
+    "bytes": 68343.0
+  },
+  {
+    "folder": "source-map-js",
+    "bytes": 139872.0
+  },
+  {
+    "folder": "sucrase",
+    "bytes": 1137073.0
+  },
+  {
+    "folder": "supports-preserve-symlinks-flag",
+    "bytes": 9178.0
+  },
+  {
+    "folder": "tailwind-merge",
+    "bytes": 1014786.0
+  },
+  {
+    "folder": "tailwindcss",
+    "bytes": 5590081.0
+  },
+  {
+    "folder": "thenify",
+    "bytes": 7920.0
+  },
+  {
+    "folder": "thenify-all",
+    "bytes": 6586.0
+  },
+  {
+    "folder": "tiny-invariant",
+    "bytes": 14809.0
+  },
+  {
+    "folder": "tinyglobby",
+    "bytes": 186338.0
+  },
+  {
+    "folder": "to-regex-range",
+    "bytes": 22939.0
+  },
+  {
+    "folder": "ts-interface-checker",
+    "bytes": 68036.0
+  },
+  {
+    "folder": "tslib",
+    "bytes": 90359.0
+  },
+  {
+    "folder": "typescript",
+    "bytes": 23625066.0
+  },
+  {
+    "folder": "undici-types",
+    "bytes": 83680.0
+  },
+  {
+    "folder": "update-browserslist-db",
+    "bytes": 17937.0
+  },
+  {
+    "folder": "use-sync-external-store",
+    "bytes": 28183.0
+  },
+  {
+    "folder": "util-deprecate",
+    "bytes": 5481.0
+  },
+  {
+    "folder": "victory-vendor",
+    "bytes": 406364.0
+  },
+  {
+    "folder": "vite",
+    "bytes": 2804602.0
+  },
+  {
+    "folder": "yallist",
+    "bytes": 14766.0
+  },
+  {
+    "folder": "zustand",
+    "bytes": 95173.0
+  }
+]

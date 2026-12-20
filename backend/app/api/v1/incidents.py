@@ -194,8 +194,10 @@ def list_incident_evidence(
     if not IncidentRepository.get_by_id(db, incident_id):
         raise HTTPException(status_code=404, detail=f"Incident '{incident_id}' not found.")
     recs = EvidenceRepository.list_for_incident(db, incident_id, skip=skip, limit=limit)
-    return EvidenceListResponse(total=EvidenceRepository.count_for_incident(db, incident_id),
-                                evidence_records=recs)
+    return EvidenceListResponse(
+        total=EvidenceRepository.count_for_incident(db, incident_id),
+        evidence_records=[EvidenceRecordResponse.model_validate(r) for r in recs],
+    )
 
 
 @router.post("/{incident_id}/evidence", response_model=EvidenceRecordResponse, status_code=201)
@@ -234,6 +236,8 @@ def list_incident_drift_reports(incident_id: str, db: Session = Depends(get_db))
     incident = IncidentRepository.get_by_id(db, incident_id)
     if not incident:
         raise HTTPException(status_code=404, detail=f"Incident '{incident_id}' not found.")
+    if (incident.scenario or "").upper() != "DEMO":
+        return []
     from app.models.drift import DriftSimulation
     slick_ids = [s.id for s in (incident.slicks or [])]
     if not slick_ids:
@@ -243,7 +247,7 @@ def list_incident_drift_reports(incident_id: str, db: Session = Depends(get_db))
     return [{"id": s.id, "slick_id": s.slick_id, "direction": s.direction,
              "start_time": s.start_time.isoformat() if s.start_time else None,
              "end_time": s.end_time.isoformat() if s.end_time else None,
-             "model_name": s.model_name, "status": s.status,
+             "model_name": s.model_name, "status": s.status, "data_provenance": "DEMO_DATA",
              "probable_origin_centroid": s.origin_geometry.get("coordinates")[-1][0]
                 if s.origin_geometry and s.origin_geometry.get("coordinates")
                 and isinstance(s.origin_geometry["coordinates"], list)
@@ -258,12 +262,14 @@ def list_incident_attribution(incident_id: str, db: Session = Depends(get_db)):
     incident = IncidentRepository.get_by_id(db, incident_id)
     if not incident:
         raise HTTPException(status_code=404, detail=f"Incident '{incident_id}' not found.")
+    if (incident.scenario or "").upper() != "DEMO":
+        return []
     from app.models.attribution import VesselCandidate
     from app.repositories.vessel_repo import VesselRepository
     slick_ids = [s.id for s in (incident.slicks or [])]
     if not slick_ids:
         return []
-    cands = (db.query(VesselCandidate).filter(VesselCandidate.slick_id.in_(slick_ids))
+    cands = (db.query(VesselCandidate).filter(VesselCandidate.slick_id.in_(slick_ids), VesselCandidate.run_id.is_(None))
              .order_by(VesselCandidate.overall_score.desc()).all())
     out = []
     for c in cands[:20]:
@@ -272,7 +278,7 @@ def list_incident_attribution(incident_id: str, db: Session = Depends(get_db)):
             "candidate_id": c.id, "slick_id": c.slick_id, "vessel_id": c.vessel_id,
             "vessel_name": vessel.vessel_name if vessel else "Unknown",
             "mmsi": vessel.mmsi if vessel else None,
-            "rank": c.rank, "overall_score": c.overall_score, "confidence": c.confidence,
+            "rank": c.rank, "overall_score": c.overall_score, "confidence": c.confidence, "data_provenance": "DEMO_DATA",
             "factors": {"proximity": c.proximity_score, "temporal": c.temporal_score,
                         "trajectory": c.trajectory_score, "behavior": c.behavior_score},
             "closest_distance_km": (c.metrics or {}).get("closest_distance_km"),
@@ -287,6 +293,8 @@ def get_incident_origin(incident_id: str, db: Session = Depends(get_db)):
     incident = IncidentRepository.get_by_id(db, incident_id)
     if not incident:
         raise HTTPException(status_code=404, detail=f"Incident '{incident_id}' not found.")
+    if (incident.scenario or "").upper() != "DEMO":
+        raise HTTPException(status_code=409, detail="Legacy origins use demo forcing and are unavailable for operational incidents.")
     slick = _primary_slick(db, incident, require=False)
     if not slick:
         raise HTTPException(status_code=404, detail=(
@@ -306,7 +314,7 @@ def get_incident_origin(incident_id: str, db: Session = Depends(get_db)):
             if (sim.origin_geometry or {}).get("coordinates") else None,
         "probable_origin_time": sim.end_time.isoformat() if sim.end_time else None,
         "uncertainty_km": (sim.uncertainty or {}).get("radius_km"),
-        "status_label": "INFERRED",
+        "status_label": "DEMO_DATA",
         "provenance": {"drift_simulation_id": sim.id, "direction": "HINDCAST",
                        "slick_status_label": slick_status_label(slick)},
     }

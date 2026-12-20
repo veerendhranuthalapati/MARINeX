@@ -1,0 +1,17 @@
+schema: real_s1_research_experimental_v1
+status: experimental
+experiment_id_template: m6_texture_unet_seed{seed}
+research_variant: M6
+dataset:
+  preprocessing: P2
+model:
+  name: research_unet
+  variant_id: M6
+  in_channels: 2
+  modules:
+    texture:
+      enabled: true
+      extra_in_channels: 1
+training:
+  loss: BCEWithDiceLoss
+  preprocessing_hash: PENDING_TRAIN_FIT

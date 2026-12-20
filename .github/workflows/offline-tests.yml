@@ -1,0 +1,22 @@
+name: offline-tests
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  pilot-guards:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install backend test dependencies
+        run: pip install -r backend/requirements.txt xarray netCDF4
+      - name: Run offline pilot and auth tests
+        working-directory: backend
+        env:
+          ENVIRONMENT: development
+          DATABASE_URL: sqlite:///./test_ci.db
+        run: python -m pytest tests/test_global_pilot_ais.py tests/test_global_pilot_environment.py tests/test_ais_ingestion.py tests/test_production_auth.py -q

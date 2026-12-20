@@ -3,6 +3,7 @@ from sqlalchemy.orm import Session
 from app.core.database import get_db
 from app.repositories.slick_repo import SlickRepository
 from app.services.environmental.service import EnvironmentalService
+from app.services.environmental.demo_guard import require_demo_slick
 from app.schemas.environment import EnvironmentalSnapshotResponse
 
 router = APIRouter(prefix="/environment", tags=["Environmental Data"])
@@ -14,6 +15,7 @@ def get_environmental_conditions(slick_id: str, db: Session = Depends(get_db)):
     slick = SlickRepository.get_by_id(db, slick_id)
     if not slick:
         raise HTTPException(status_code=404, detail=f"Slick '{slick_id}' not found.")
+    require_demo_slick(db, slick)
 
     env_service = EnvironmentalService()
     lon, lat = slick.centroid[0], slick.centroid[1]

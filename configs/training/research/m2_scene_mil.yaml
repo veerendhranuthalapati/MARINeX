@@ -1,0 +1,101 @@
+schema: real_s1_research_experimental_v1
+
+status: experimental
+
+experiment_id_template: m2_scene_mil_unet_seed{seed}
+
+research_variant: M2
+
+dataset:
+
+  version: REAL_S1_V1
+
+  manifest: data/manifests/REAL_S1_V1.csv
+
+  split_file: data/splits/real_s1_v1_split.json
+
+  preprocessing: P0_clip_-50_10
+
+  locked_test_policy: excluded_from_training_and_selection
+
+model:
+
+  name: research_unet
+
+  variant_id: M2
+
+  in_channels: 2
+
+  num_classes: 1
+
+  base_features: 32
+
+  modules:
+
+    scene:
+
+      enabled: true
+
+      pooling: attention
+
+      num_classes: 3
+
+      dropout: 0.1
+
+    contrastive:
+
+      enabled: false
+
+    boundary:
+
+      enabled: false
+
+    candidate:
+
+      enabled: false
+
+training:
+
+  loss: BCEWithDiceLoss
+
+  lambda_contrastive: 0.0
+
+  lambda_scene: 0.2
+
+  scene_supervision: bag_level_only
+
+  scene_bag_training: true
+
+  crops_per_scene: 4
+
+  optimizer: adamw
+
+  optimizer_param_groups: legacy
+
+  lr: 0.001
+
+  weight_decay: 0.0001
+
+  batch_size: 2
+
+  grad_accumulation: 1
+
+  amp: false
+
+  epochs: 50
+
+  selection: full_val
+
+  gradient_diag_every: 50
+
+gates:
+
+  forbid_test_locked_test_for_selection: true
+
+disabled:
+
+  contrastive: not_used_in_M2
+
+  boundary_head: not_used_in_M2
+
+  candidate_head: not_used_in_M2

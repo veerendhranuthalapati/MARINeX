@@ -1,10 +1,12 @@
+> Last reviewed: 2026-12-20. Corrected: license link, test counts, benchmark scope and detector availability.
+
 # MARINeX - Satellite Oil Spill Detection & AIS Vessel Attribution Platform
 
 [![SIH 2026](https://img.shields.io/badge/SIH-2026--SIH26143-0077b6.svg)](https://www.sih.gov.in/)
 [![FastAPI](https://img.shields.io/badge/Backend-FastAPI-009688.svg)](https://fastapi.tiangolo.com/)
 [![React](https://img.shields.io/badge/Frontend-React%2018%20%7C%20Vite%20%7C%20TS-61dafb.svg)](https://vitejs.dev/)
 [![Docker](https://img.shields.io/badge/Docker-Ready-2496ed.svg)](https://www.docker.com/)
-[![License](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
+![License](https://img.shields.io/badge/License-MIT-green.svg)
 
 > **Smart India Hackathon 2026 - Problem Statement SIH26143**  
 > *"Leveraging satellite imagery to determine Oil spills at sea along with AIS data correlations to identify vessel responsible for the spill."*
@@ -16,9 +18,10 @@
 Currently under active development for SIH 2026 (PS SIH26143). The production
 UNet is frozen and calibrated, the incident-centric investigation pipeline
 (evidence ledger, uncertainty, data quality, demo cases) is complete, and the
-backend test suite passes (35 tests) with a clean frontend typecheck and build.
-See [docs/CURRENT_STATE.md](docs/CURRENT_STATE.md) for the full status, known
-limitations, and pending release items.
+historical quality gate recorded 35 passing backend tests and a clean frontend build.
+The December 20 cleanup collected 105 backend tests without running them.
+See the [documentation index](docs/INDEX.md) for current guides and the
+[demo snapshot](docs/CURRENT_STATE.md) for historical results and limitations.
 
 ---
 
@@ -152,8 +155,8 @@ MARINeX/
 
 3. **Run the Test Suites**:
    ```bash
-   python -m pytest backend/tests -v                     # backend (35 tests)
-   .venv\Scripts\python -m pytest ml/tests -v            # ML + data (19 tests)
+   python -m pytest backend/tests -v                     # backend suite
+   .venv\Scripts\python -m pytest ml/tests -v            # ML and data suite
    ```
 
 4. **Audit Datasets & Data Status**:
@@ -181,6 +184,12 @@ MARINeX/
    npm run dev
    ```
    Open `http://localhost:5173` in your browser.
+
+   In local development, the frontend starts the backend automatically when the
+   configured `MARINEX_BACKEND_PROXY` points to `127.0.0.1` and the API is not
+   already running. It uses `.venv312` and retries after an outage. A remote API
+   is never started locally. The frontend development server must be running;
+   this does not start MARINeX when the computer starts.
 
 ---
 
@@ -242,8 +251,9 @@ docker compose up --build -d
 ## 7. ML & Data Infrastructure
 
 The experimental layer is config-driven and environment-independent
-(`DATA_ROOT`, `ARTIFACT_ROOT`, `SPLIT_PATH`, `MLFLOW_URI`). All datasets are
-synthetic SAR-like patches; reports never claim real-data generalization.
+(`DATA_ROOT`, `ARTIFACT_ROOT`, `SPLIT_PATH`, `MLFLOW_URI`). The frozen benchmark uses
+synthetic SAR-like patches. Separate Sentinel-1 research is documented in
+[REAL_S1 data](docs/REAL_S1_DATASET.md). The scores below describe the synthetic benchmark.
 
 ```bash
 # Training & evaluation (writes models/best_model/, reports/)
@@ -306,10 +316,30 @@ artifact map).
 6. **Phase 6**: Learned graph-neural vessel attribution model calibrated against historical Maritime Coast Guard incident records.
 7. **Phase 7**: Statistical uncertainty calibration (Conformal Prediction).
 8. **Phase 8**: Multi-satellite fusion (SAR + Optical Sentinel-2 + Thermal Landsat-9).
-9. **Phase 9**: Wire real checkpoints + attribution maps into the backend detection service (currently classical/mock).
+9. **Phase 9**: Evaluate real-SAR checkpoints and attribution maps for the backend. The detection API already offers the frozen production U-Net alongside the demo options.
 
 ---
 
-## 9. License & Attribution
+## 9. Frontend shell
+
+The default UI is the landing page at `/` inside a persistent left sidebar (`AppShell`). Old workspace screens stay on their existing routes (`/app`, `/detection`, `/intelligence/drift`, …) and render unchanged beside the sidebar.
+
+To add a sidebar view, append one object to `SHELL_NAV` in `frontend/src/config/shellNav.ts` (`to`, `label`, `title`, `icon`, `group`) and register the same path in `frontend/src/App.tsx`.
+
+Legacy rollback: set `VITE_LEGACY_UI=1` (Vite env) and restart the frontend. That restores the previous routing: landing without the shell, workspace chrome with `CommandSidebar`, unknown routes to `/app`, and the boot overlay.
+
+## 10. Workspace themes
+
+The shell has two themes: `ocean` (dark, default) and `light` (the previous look). Choice is stored in `localStorage` key `marinex_theme`. On the first visit with no stored choice, the app follows `prefers-color-scheme` and then stores the result. `frontend/index.html` sets `data-theme` on `<html>` before first paint.
+
+Tokens live in `frontend/src/styles/tokens.css`. Ocean component rules live in `frontend/src/styles/ocean-theme.css`. Shared names:
+
+`--bg-fallback`, `--panel`, `--panel-strong`, `--panel-solid`, `--panel-hover`, `--border`, `--border-strong`, `--text`, `--text-2`, `--text-3`, `--accent`, `--accent-ink`, `--ok`, `--warn`, `--bad`, `--info`, `--focus`.
+
+To add a themed component, paint it with those variables (`background: var(--panel)`, `color: var(--text)`, `border: 1px solid var(--border)`). Reading surfaces use `--panel-strong`. Do not hard-code hex, `rgb()`, `white`, or Tailwind `bg-white` / `text-gray-*` in new shell UI.
+
+The ocean background is a generated deep-navy/teal field with a tiled noise texture, produced in-repo (no stock photo). Files: `frontend/public/theme/ocean-1920.webp`, `ocean-1920.avif`, `ocean-960.webp`, `ocean-960.avif`, plus a 24px placeholder. Source and licence: original generated artwork for MARINeX, MIT with the rest of this repository. To swap the image, replace those files at the same names and 1920 / 960 widths, keep each file at or under 200 KB, and keep the `#07121c` fallback. The landing page keeps its own white design; in the ocean theme the sidebar and top bar still wrap it.
+
+## 11. License & Attribution
 Developed for Smart India Hackathon 2026 under Problem Statement SIH26143.
 Licensed under the MIT License.

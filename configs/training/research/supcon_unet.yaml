@@ -1,0 +1,33 @@
+schema: real_s1_research_experimental_v1
+status: experimental
+experiment_id_template: m1_supcon_unet_seed{seed}
+research_variant: M1
+dataset:
+  version: REAL_S1_V2
+  manifest: data/manifests/REAL_S1_V2.csv
+  split_file: data/splits/real_s1_v2_split.json
+  preprocessing: P0
+model:
+  name: research_unet
+  variant_id: M1
+  in_channels: 2
+  num_classes: 1
+  base_features: 32
+  modules:
+    contrastive:
+      enabled: true
+      projection_dim: 128
+      use_queue: true
+      queue_size: 4096
+training:
+  loss: BCEWithDiceLoss
+  lambda_contrastive: 0.1
+  batch_size: 2
+  grad_accumulation: 1
+  amp: false
+  epochs: 50
+  selection: full_val
+gates:
+  require_v2_manifest_hash: true
+  require_v2_split_hash: true
+  forbid_test_locked_test_for_selection: true

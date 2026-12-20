@@ -1,0 +1,13 @@
+schema: real_s1_research_experimental_v1
+status: experimental
+experiment_id_template: m10_multitask_unet_seed{seed}
+research_variant: M10
+model:
+  name: research_unet
+  variant_id: M10
+training:
+  loss: BCEWithDiceLoss
+  lambda_scene: 0.15
+  lambda_contrastive: 0.05
+  lambda_boundary: 0.1
+  combine_only_after_ablations: true

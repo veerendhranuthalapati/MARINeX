@@ -1,5 +1,5 @@
-import React, { useEffect, useState } from 'react';
-import { useSearchParams } from 'react-router-dom';
+import React, { useEffect, useRef, useState } from 'react';
+import { Link, useSearchParams } from 'react-router-dom';
 import {
   Printer,
   ShieldCheck,
@@ -23,6 +23,9 @@ export const ReportsPage: React.FC = () => {
   const [selectedSlickId, setSelectedSlickId] = useState<string>('');
   const [report, setReport] = useState<InvestigationReport | null>(null);
   const [generating, setGenerating] = useState<boolean>(false);
+  const [loadingCases, setLoadingCases] = useState(true);
+  const [reportError, setReportError] = useState<string | null>(null);
+  const reportRequest = useRef(0);
 
   useEffect(() => {
     loadInvestigations();
@@ -33,29 +36,37 @@ export const ReportsPage: React.FC = () => {
       const invs = await MarineXApi.getInvestigations();
       setInvestigations(invs);
 
-      const querySlickId = searchParams.get('invId');
+      const querySlickId = searchParams.get('invId') || searchParams.get('incident');
       if (querySlickId) {
-        setSelectedSlickId(querySlickId);
-        loadReport(querySlickId);
+        const matched = invs.find((i) => i.slick_id === querySlickId || i.id === querySlickId);
+        const targetId = matched ? matched.slick_id : querySlickId;
+        setSelectedSlickId(targetId);
+        loadReport(targetId);
       } else if (invs.length > 0) {
         setSelectedSlickId(invs[0].slick_id);
         loadReport(invs[0].slick_id);
       }
     } catch (err) {
       console.error('Failed to load investigations:', err);
+      setReportError('Investigations could not be loaded. Check the connection and try again.');
+    } finally {
+      setLoadingCases(false);
     }
   };
 
   const loadReport = async (slickId: string) => {
+    const requestId = ++reportRequest.current;
     setGenerating(true);
+    setReportError(null);
+    setReport(null);
     try {
       const rep = await MarineXApi.generateReport(slickId);
-      setReport(rep);
+      if (reportRequest.current === requestId) setReport(rep);
     } catch (err) {
       console.error('Failed to generate report:', err);
-      setReport(null);
+      if (reportRequest.current === requestId) setReportError('The report could not be loaded for this investigation.');
     } finally {
-      setGenerating(false);
+      if (reportRequest.current === requestId) setGenerating(false);
     }
   };
 
@@ -71,23 +82,23 @@ export const ReportsPage: React.FC = () => {
       <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-6 pb-8 border-b border-mx-border/80">
         <div className="space-y-3">
           <span className="text-[10px] font-mono tracking-widest uppercase text-mx-secondary px-2 py-0.5 border border-mx-border rounded">
-            COURT-ADMISSIBLE EVIDENCE DOSSIER
+            INVESTIGATIVE EVIDENCE DOSSIER
           </span>
-          <CategoryBadge category="INFERRED" size="xs" />
+          {report && <CategoryBadge category="INFERRED" size="xs" />}
           <h1 className="text-4xl sm:text-6xl font-display font-extrabold tracking-tighter text-mx-text">
-            Legal Attribution Report
+            Investigation report
           </h1>
           <p className="text-sm sm:text-base font-heading text-mx-secondary font-light max-w-3xl">
-            Automated evidentiary synthesis documenting satellite observation metadata, calibrated
-            segmentation parameters, hydrodynamic hindcast plume coordinates, and ranked vessel
-            trajectories.
+            Review the available observation, modelling and vessel information for an investigation.
+            Generated reports require analyst review and do not establish responsibility.
           </p>
         </div>
 
         <div className="flex items-center gap-3 shrink-0">
           <button
             onClick={handlePrint}
-            className="inline-flex items-center gap-2 px-5 py-2.5 rounded mx-btn-primary hover:bg-mx-accent text-xs font-heading font-bold uppercase tracking-wider transition-all cursor-pointer"
+            disabled={!report || generating}
+            className="inline-flex items-center gap-2 px-5 py-2.5 rounded mx-btn-primary hover:bg-mx-accent text-xs font-heading font-bold uppercase tracking-wider transition-all cursor-pointer disabled:opacity-50"
           >
             <Printer className="w-3.5 h-3.5" />
             <span>Print Dossier</span>
@@ -100,6 +111,7 @@ export const ReportsPage: React.FC = () => {
       <div className="flex items-center gap-4 p-4 rounded-xl border border-mx-border/80 bg-mx-bg/60">
         <span className="text-xs font-mono uppercase text-mx-secondary">Select Case:</span>
         <select
+          aria-label="Select investigation for report"
           value={selectedSlickId}
           onChange={(e) => {
             setSelectedSlickId(e.target.value);
@@ -113,7 +125,7 @@ export const ReportsPage: React.FC = () => {
             </option>
           ))}
           {investigations.length === 0 && (
-            <option value="default">No investigations found</option>
+            <option value="">{loadingCases ? 'Loading investigations…' : 'No investigations found'}</option>
           )}
         </select>
         {generating && (
@@ -122,6 +134,8 @@ export const ReportsPage: React.FC = () => {
           </span>
         )}
       </div>
+      {reportError && <div role="alert" className="workspace-inline-alert">{reportError} <button type="button" className="workspace-text-action" onClick={() => { if (selectedSlickId) void loadReport(selectedSlickId); else { setLoadingCases(true); setReportError(null); void loadInvestigations(); } }}>Try again ↗</button></div>}
+      {!loadingCases && !generating && !reportError && !report && <section className="workspace-guidance"><div className="workspace-guidance-icon"><FileCheck size={22} /></div><div><span className="workspace-guidance-kicker">REPORT WORKSPACE</span><h2>{investigations.length ? 'Select a case to continue.' : 'Your report starts with a case.'}</h2><p>{investigations.length ? 'Choose an investigation above to view its available report.' : 'Open an investigation first. Once a report is available, its evidence and limitations can be reviewed here.'}</p><div className="workspace-guidance-links"><Link to="/investigations">Open investigations <ArrowUpRight size={14} /></Link></div></div></section>}
 
       {/* Printable Legal Dossier Document */}
       {report && (
@@ -176,7 +190,7 @@ export const ReportsPage: React.FC = () => {
           {suspectVessel && (
             <div className="p-6 rounded-xl bg-mx-panel/60 border border-mx-border/60 grid grid-cols-1 md:grid-cols-3 gap-6">
               <div className="space-y-2">
-                <span className="text-[10px] font-mono uppercase text-mx-muted">PRIMARY SUSPECT VESSEL</span>
+                <span className="text-[10px] font-mono uppercase text-mx-muted">TOP-RANKED CANDIDATE</span>
                 <div className="text-xl font-heading font-bold text-mx-text flex items-center gap-2">
                   <Anchor className="w-5 h-5 text-rose-400" />
                   {suspectVessel.vessel?.vessel_name || 'Unknown'}

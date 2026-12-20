@@ -83,13 +83,19 @@ def _acquire_lock() -> None:
         except (ValueError, OSError):
             pid = None
         if pid is not None and pid != os.getpid():
+            alive = False
             try:
                 os.kill(pid, 0)
-            except OSError:
-                pid = None
-            else:
+                alive = True
+            except (OSError, SystemError):
+                alive = False
+            if alive:
                 raise SystemExit("another acquire instance (pid=%d) already running"
                                  % pid)
+            lock.unlink(missing_ok=True)
+            pid = None
+    elif lock.exists():
+        lock.unlink(missing_ok=True)
     if pid is not None:
         lock.unlink(missing_ok=True)
     try:
@@ -131,12 +137,15 @@ MASK_ARCHIVE = {
     ("8253899", "lookalike"): "01_Train_Val_Lookalike_mask.7z",
 }
 # Part III houses images + ground truth in ONE archive.
-JOBS = (
+DEVELOPMENT_JOBS = (
     ("8346860_oil", "8346860", "oil"),
     ("8253899_no_oil", "8253899", "no_oil"),
     ("8253899_lookalike", "8253899", "lookalike"),
-    ("13761290_test", "13761290", None),
 )
+LOCKED_JOB = ("13761290_test", "13761290", None)
+JOBS = DEVELOPMENT_JOBS + (LOCKED_JOB,)
+LOCKED_ARCHIVE_KEY = "02_Test_images_and_ground_truth.7z"
+LOCKED_RECORD = "13761290"
 
 INDEX_COLS = [
     "sample_id", "class", "dataset_split", "source_record", "archive",
@@ -244,25 +253,39 @@ def ensure_index(refresh: bool = False):
     return p
 
 
-def read_index() -> dict:
-    """sample_id -> verified row dict (empty if index missing)."""
+def read_index(*, verified_only: bool = True) -> dict:
+    """sample_id -> row dict (last row wins if duplicates exist)."""
     p = _index_path()
     if not p.exists():
         return {}
     with open(p, "r", encoding="utf-8", newline="") as fh:
         out = {}
         for row in csv.DictReader(fh):
-            if row.get("status") == "verified":
-                out[row["sample_id"]] = row
+            if verified_only and row.get("status") != "verified":
+                continue
+            sid = row.get("sample_id")
+            if sid:
+                out[sid] = row
         return out
 
 
-def append_index_row(row: dict) -> None:
-    with open(_index_path(), "a", newline="", encoding="utf-8") as fh:
+def write_index(rows: dict) -> None:
+    """Atomic rewrite of the full cache index (one row per sample_id)."""
+    p = _index_path()
+    p.parent.mkdir(parents=True, exist_ok=True)
+    tmp = p.with_suffix(".csv.tmp")
+    with open(tmp, "w", newline="", encoding="utf-8") as fh:
         w = csv.DictWriter(fh, fieldnames=INDEX_COLS)
-        if fh.tell() == 0:
-            w.writeheader()
-        w.writerow({k: row.get(k, "") for k in INDEX_COLS})
+        w.writeheader()
+        for sid in sorted(rows):
+            w.writerow({k: rows[sid].get(k, "") for k in INDEX_COLS})
+    os.replace(tmp, p)
+
+
+def append_index_row(row: dict) -> None:
+    index = read_index(verified_only=False)
+    index[row["sample_id"]] = row
+    write_index(index)
 
 
 def read_state() -> dict:
@@ -916,6 +939,60 @@ def cache_existing(manifest: pd.DataFrame, split_map: dict, index: dict,
 
 
 # --------------------------------------------------------------------------- #
+# Locked holdout: archive-only acquisition (never extract / cache Part III)
+# --------------------------------------------------------------------------- #
+def locked_holdout_archive_only(records: dict | None = None,
+                                streams: int = 0) -> dict:
+    """Download + verify Part III archive into raw/locked_holdout/ only."""
+    root = _root()
+    records = records or load_zenodo_meta()
+    info = file_info(records, LOCKED_RECORD, LOCKED_ARCHIVE_KEY)
+    dest = root / "raw" / "locked_holdout" / LOCKED_RECORD / LOCKED_ARCHIVE_KEY
+    legacy = root / "raw" / "sentinel1" / LOCKED_RECORD / LOCKED_ARCHIVE_KEY
+    prov = {
+        "record_id": LOCKED_RECORD,
+        "archive": LOCKED_ARCHIVE_KEY,
+        "expected_size": info["size"],
+        "expected_md5": info["md5"],
+        "dest": str(dest),
+        "extracted": False,
+        "cached_npz": False,
+    }
+    if legacy.exists() and not dest.exists():
+        prov["legacy_archive_path"] = str(legacy)
+    free = _avail_bytes()
+    need = info["size"] + 2 * _GIB
+    if free >= 0 and free < need:
+        raise SystemExit(
+            "STORAGE STOP: locked holdout archive needs %.2f GiB (+buffer) but "
+            "%.2f GiB free" % (info["size"] / _GIB, free / _GIB))
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    if dest.exists() and dest.stat().st_size == info["size"]:
+        got = md5_file(dest)
+        if got == info["md5"]:
+            prov["status"] = "present_verified"
+            prov["md5_computed"] = got
+        else:
+            raise SystemExit("existing locked archive md5 mismatch: %s" % dest)
+    else:
+        dl = download_archive(info["download_url"], dest, info["size"],
+                              info["md5"], LOCKED_ARCHIVE_KEY, streams=streams)
+        if dl.get("status") != "ok":
+            raise SystemExit("locked holdout download failed")
+        prov["status"] = "downloaded_verified"
+        prov["md5_computed"] = info["md5"]
+    res, test = verify_archive(dest, LOCKED_ARCHIVE_KEY, info, do_7z_test=True)
+    if res.get("match") is False or (test and test.get("status") != "PASS"):
+        raise SystemExit("locked holdout integrity failed for %s" % dest)
+    prov["7z_status"] = test.get("status") if test else "skipped"
+    prov["verified_at"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+    out = root / "manifests" / "locked_holdout_archive.json"
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text(json.dumps(prov, indent=2), encoding="utf-8")
+    return prov
+
+
+# --------------------------------------------------------------------------- #
 # Dry-run / report
 # --------------------------------------------------------------------------- #
 def dry_run(manifest: pd.DataFrame, split_map: dict, records: dict,
@@ -939,7 +1016,7 @@ def dry_run(manifest: pd.DataFrame, split_map: dict, records: dict,
 
     print("\nper-job sample counts:")
     cache_est = 0
-    for job_id, rec_id, klass in JOBS:
+    for job_id, rec_id, klass in DEVELOPMENT_JOBS:
         if klass is None:
             sels = manifest[manifest["source_record"] == rec_id]
         else:
@@ -976,7 +1053,19 @@ def main() -> int:
                     help="parallel per-sample cache build threads (safe; index "
                          "appends are locked)")
     ap.add_argument("--refresh-zenodo-meta", action="store_true")
+    ap.add_argument("--locked-archive-only", action="store_true",
+                    help="download+verify Part III archive to raw/locked_holdout "
+                         "only; never extract or build NPZ caches")
     args = ap.parse_args()
+
+    if args.locked_archive_only:
+        if args.only_job and args.only_job != LOCKED_JOB[0]:
+            raise SystemExit("--locked-archive-only cannot combine with --only-job "
+                             "for development archives")
+        records = load_zenodo_meta(args.refresh_zenodo_meta)
+        prov = locked_holdout_archive_only(records, streams=args.streams)
+        print("locked holdout archive verified: %s" % prov.get("dest"))
+        return 0
 
     if not MANIFEST_CSV.exists() or not SPLIT_JSON.exists():
         raise SystemExit("manifest/split missing; run build_real_s1_manifest.py "
@@ -996,7 +1085,13 @@ def main() -> int:
         return 0
 
     state = read_state()
-    jobs = JOBS[:]
+    jobs = list(DEVELOPMENT_JOBS)
+    if args.only_job:
+        jobs = [j for j in JOBS if j[0] == args.only_job]
+        if args.only_job == LOCKED_JOB[0]:
+            raise SystemExit(
+                "refusing Part III extraction job %s; use --locked-archive-only"
+                % LOCKED_JOB[0])
 
     if args.steps in ("existing", "all"):
         print("\n>>> step: cache existing verified samples", flush=True)

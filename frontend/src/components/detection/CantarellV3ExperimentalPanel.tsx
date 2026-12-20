@@ -94,7 +94,7 @@ export const CantarellV3ExperimentalPanel: React.FC = () => {
           type="button"
           disabled={!file || loading}
           onClick={() => void runInfer()}
-          className="px-4 py-2 rounded-lg bg-violet-600/80 text-white text-xs font-mono disabled:opacity-40"
+          className="mx-btn-primary px-4 py-2 text-xs font-mono disabled:opacity-40"
         >
           {loading ? 'Running…' : 'Run scene infer (CPU default)'}
         </button>

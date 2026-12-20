@@ -56,6 +56,9 @@ def _geojson_footprint(props: Dict[str, Any]) -> Optional[Dict[str, Any]]:
 
 def serialize_granule(result: Any) -> Dict[str, Any]:
     props = dict(result.properties)
+    geometry = getattr(result, "geometry", None)
+    if not isinstance(geometry, dict) or geometry.get("type") not in ("Polygon", "MultiPolygon"):
+        geometry = _geojson_footprint(props)
     return {
         "granule_name": props.get("sceneName") or props.get("granuleName") or props.get("fileID"),
         "file_id": props.get("fileID"),
@@ -69,7 +72,7 @@ def serialize_granule(result: Any) -> Dict[str, Any]:
         "bytes": props.get("bytes"),
         "url": props.get("url"),
         "browse": props.get("browse"),
-        "footprint_geojson": _geojson_footprint(props),
+        "footprint_geojson": geometry,
         "properties": {k: props.get(k) for k in props if k not in ("footprint", "stringFootprint")},
     }
 
@@ -98,7 +101,8 @@ def search_sentinel1(
         "platform": [platform] if platform else [asf.PLATFORM.SENTINEL1],
         "intersectsWith": wkt,
         "start": start,
-        "end": end,
+        # The UI's date-only end means the end of that UTC calendar day.
+        "end": f"{end}T23:59:59.999999Z" if len(end) == 10 else end,
         "maxResults": max_results or settings.ASF_SEARCH_MAX_RESULTS,
     }
     if beam_mode:

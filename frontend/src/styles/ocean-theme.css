@@ -1,0 +1,516 @@
+.ocean-bg {
+  position: fixed;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
+  background: var(--bg-fallback);
+}
+.ocean-bg-fallback {
+  position: absolute;
+  inset: 0;
+  background: var(--bg-fallback);
+}
+.ocean-bg-placeholder,
+.ocean-bg-image {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  object-position: center;
+  background-size: cover;
+  background-position: center;
+}
+.ocean-bg-placeholder {
+  filter: blur(18px);
+  transform: scale(1.08);
+}
+.ocean-bg-image { opacity: 0; }
+.ocean-bg-image.is-loaded { opacity: 1; }
+.ocean-bg-overlay {
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(180deg, rgba(6, 14, 24, 0.88) 0%, rgba(8, 20, 34, 0.78) 45%, rgba(6, 14, 24, 0.92) 100%);
+}
+.ocean-bg-highlight {
+  position: absolute;
+  inset: 0;
+  background: radial-gradient(circle at 88% 8%, rgba(40, 90, 120, 0.18), transparent 42%);
+}
+
+.theme-toggle {
+  display: inline-flex;
+  border: 1px solid var(--border-strong);
+  border-radius: 999px;
+  overflow: hidden;
+}
+.theme-toggle button {
+  border: 0;
+  background: transparent;
+  color: var(--text-2);
+  padding: 6px 10px;
+  font-size: 11px;
+}
+.theme-toggle button.is-active {
+  background: var(--accent);
+  color: var(--accent-ink);
+}
+.theme-toggle.is-compact button { padding: 5px 8px; }
+
+html[data-theme='ocean'] body,
+html[data-theme='ocean'] .shell-root {
+  background: var(--bg-fallback);
+  color: var(--text);
+}
+html[data-theme='ocean'] .shell-root {
+  position: relative;
+  z-index: 0;
+}
+html[data-theme='ocean'] .shell-sidebar,
+html[data-theme='ocean'] .shell-mobile-bar {
+  background: var(--panel-strong);
+  border-color: var(--border);
+  color: var(--text);
+  backdrop-filter: blur(14px) saturate(1.1);
+}
+html[data-theme='ocean'] .shell-nav-item { color: var(--text); }
+html[data-theme='ocean'] .shell-nav-item:hover { background: var(--panel-hover); }
+html[data-theme='ocean'] .shell-nav-item.is-active {
+  background: rgba(255, 255, 255, 0.08);
+}
+html[data-theme='ocean'] .shell-nav-item.is-active::before { background: var(--accent); }
+html[data-theme='ocean'] .shell-nav-caption,
+html[data-theme='ocean'] .shell-status,
+html[data-theme='ocean'] .shell-brand-text small { color: var(--text-3); }
+html[data-theme='ocean'] .shell-connect,
+html[data-theme='ocean'] .shell-menu-btn {
+  background: transparent;
+  color: var(--text);
+  border-color: var(--border-strong);
+}
+html[data-theme='ocean'] .shell-root.is-home .shell-content { background: transparent; }
+
+html[data-theme='ocean'] .marinex-workspace,
+html[data-theme='ocean'] .marinex-workspace.is-embedded,
+html[data-theme='ocean'] .marinex-workspace.is-embedded .workspace-frame {
+  background: transparent;
+  background-image: none;
+  color: var(--text);
+}
+html[data-theme='ocean'] .workspace-topbar {
+  background: var(--panel);
+  border-bottom: 1px solid var(--border);
+  backdrop-filter: blur(14px) saturate(1.1);
+  color: var(--text);
+}
+html[data-theme='ocean'] .workspace-crumbs,
+html[data-theme='ocean'] .workspace-crumbs a { color: var(--text-3); }
+html[data-theme='ocean'] .workspace-crumbs strong { color: var(--text); }
+
+html[data-theme='ocean'] .mx-panel,
+html[data-theme='ocean'] .mx-card,
+html[data-theme='ocean'] .overview-metric,
+html[data-theme='ocean'] .overview-quick-link,
+html[data-theme='ocean'] .research-row,
+html[data-theme='ocean'] .pipeline-step a,
+html[data-theme='ocean'] .overview-map-card,
+html[data-theme='ocean'] .wx-metrics article,
+html[data-theme='ocean'] .wx-case,
+html[data-theme='ocean'] .wx-ais-list,
+html[data-theme='ocean'] .wx-ais-main,
+html[data-theme='ocean'] .wx-panel,
+html[data-theme='ocean'] .wx-empty {
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  box-shadow: var(--shadow);
+  backdrop-filter: blur(14px) saturate(1.1);
+  color: var(--text);
+}
+html[data-theme='ocean'] .research-detail,
+html[data-theme='ocean'] .cmdk,
+html[data-theme='ocean'] .wx-log,
+html[data-theme='ocean'] .marinex-workspace .bg-mx-surface,
+html[data-theme='ocean'] .marinex-workspace .bg-mx-panel {
+  background: var(--panel-strong);
+  border-color: var(--border);
+  backdrop-filter: blur(14px) saturate(1.1);
+}
+
+html[data-theme='ocean'] .text-mx-text,
+html[data-theme='ocean'] .font-heading,
+html[data-theme='ocean'] .wx-page,
+html[data-theme='ocean'] .wx-hero h1,
+html[data-theme='ocean'] h1,
+html[data-theme='ocean'] h2,
+html[data-theme='ocean'] h3,
+html[data-theme='ocean'] .overview-metric p,
+html[data-theme='ocean'] .wx-metrics strong,
+html[data-theme='ocean'] .pipeline-step-copy strong {
+  color: var(--text);
+}
+html[data-theme='ocean'] .text-mx-secondary,
+html[data-theme='ocean'] .wx-lead,
+html[data-theme='ocean'] p {
+  color: var(--text-2);
+}
+html[data-theme='ocean'] .text-mx-muted,
+html[data-theme='ocean'] .wx-kicker,
+html[data-theme='ocean'] .wx-note,
+html[data-theme='ocean'] .wx-metrics span,
+html[data-theme='ocean'] .research-group h2,
+html[data-theme='ocean'] .research-detail dt,
+html[data-theme='ocean'] .pipeline-step-copy small,
+html[data-theme='ocean'] .wx-case dt,
+html[data-theme='ocean'] .wx-case-id,
+html[data-theme='ocean'] .wx-ais-meta,
+html[data-theme='ocean'] .wx-ais-stats span,
+html[data-theme='ocean'] .wx-log th {
+  color: var(--text-3);
+}
+
+html[data-theme='ocean'] .mx-btn-primary {
+  background: var(--accent);
+  color: var(--accent-ink);
+}
+html[data-theme='ocean'] .mx-btn-ghost,
+html[data-theme='ocean'] .wx-ghost {
+  background: transparent;
+  border: 1px solid var(--border-strong);
+  color: var(--text);
+}
+html[data-theme='ocean'] .wx-open {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--accent-ink);
+}
+
+html[data-theme='ocean'] input,
+html[data-theme='ocean'] select,
+html[data-theme='ocean'] textarea,
+html[data-theme='ocean'] .mx-input,
+html[data-theme='ocean'] .wx-search,
+html[data-theme='ocean'] .wx-toolbar select,
+html[data-theme='ocean'] .wx-ais-search {
+  background: var(--input-fill);
+  border-color: var(--border-strong);
+  color: var(--text);
+}
+html[data-theme='ocean'] input::placeholder,
+html[data-theme='ocean'] textarea::placeholder { color: var(--text-3); }
+html[data-theme='ocean'] input:focus-visible,
+html[data-theme='ocean'] select:focus-visible,
+html[data-theme='ocean'] textarea:focus-visible,
+html[data-theme='ocean'] button:focus-visible,
+html[data-theme='ocean'] a:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+
+html[data-theme='ocean'] table,
+html[data-theme='ocean'] .wx-log table {
+  background: var(--panel-strong);
+  color: var(--text-2);
+}
+html[data-theme='ocean'] th {
+  color: var(--text-3);
+  background: var(--panel-strong);
+}
+html[data-theme='ocean'] td,
+html[data-theme='ocean'] th {
+  border-color: var(--border);
+}
+html[data-theme='ocean'] tbody tr:hover { background: var(--panel-hover); }
+
+html[data-theme='ocean'] .honesty-badge.is-real,
+html[data-theme='ocean'] .status-pill.is-ready {
+  background: rgba(95, 211, 154, 0.14);
+  color: var(--ok);
+  border: 1px solid rgba(95, 211, 154, 0.4);
+}
+html[data-theme='ocean'] .honesty-badge.is-demo,
+html[data-theme='ocean'] .wx-pill.is-demo {
+  background: repeating-linear-gradient(-45deg, rgba(245, 197, 66, 0.16), rgba(245, 197, 66, 0.16) 6px, rgba(245, 197, 66, 0.28) 6px, rgba(245, 197, 66, 0.28) 12px);
+  color: var(--warn);
+  border: 1px dashed var(--warn);
+}
+html[data-theme='ocean'] .honesty-badge.is-synthetic,
+html[data-theme='ocean'] .status-pill.is-link {
+  background: rgba(108, 192, 255, 0.14);
+  color: var(--info);
+  border: 1px solid rgba(108, 192, 255, 0.4);
+}
+html[data-theme='ocean'] .honesty-badge.is-not-run,
+html[data-theme='ocean'] .status-pill.is-unchecked,
+html[data-theme='ocean'] .status-pill.is-unavailable,
+html[data-theme='ocean'] .wx-pill.is-status {
+  background: rgba(255, 255, 255, 0.06);
+  color: var(--text-2);
+  border: 1px solid var(--border);
+}
+html[data-theme='ocean'] .status-pill.is-auth,
+html[data-theme='ocean'] .status-pill.is-access {
+  background: rgba(245, 197, 66, 0.14);
+  color: var(--warn);
+  border: 1px solid rgba(245, 197, 66, 0.4);
+}
+html[data-theme='ocean'] .status-pill.is-error {
+  background: rgba(255, 122, 107, 0.14);
+  color: var(--bad);
+  border: 1px solid rgba(255, 122, 107, 0.4);
+}
+html[data-theme='ocean'] .wx-case.is-demo-card::after {
+  color: var(--warn);
+  background: repeating-linear-gradient(-45deg, rgba(245, 197, 66, 0.2), rgba(245, 197, 66, 0.2) 6px, rgba(245, 197, 66, 0.34) 6px, rgba(245, 197, 66, 0.34) 12px);
+}
+
+html[data-theme='ocean'] code,
+html[data-theme='ocean'] pre {
+  background: var(--code-fill);
+  color: var(--text-2);
+}
+html[data-theme='ocean'] a { color: var(--text); }
+html[data-theme='ocean'] a:hover { text-decoration: underline; }
+html[data-theme='ocean'] .cmdk-backdrop,
+html[data-theme='ocean'] .shell-backdrop { background: var(--scrim); }
+html[data-theme='ocean'] .cmdk input {
+  background: var(--input-fill);
+  color: var(--text);
+  border-color: var(--border);
+}
+html[data-theme='ocean'] .cmdk button { color: var(--text); }
+html[data-theme='ocean'] .cmdk button.is-active,
+html[data-theme='ocean'] .cmdk button:hover { background: var(--panel-hover); }
+html[data-theme='ocean'] .cmdk small { color: var(--text-3); }
+
+html[data-theme='ocean'] .marinex-map,
+html[data-theme='ocean'] .overview-map-card .marinex-map {
+  border: 1px solid var(--border);
+  background: var(--panel-solid);
+}
+html[data-theme='ocean'] .map-info {
+  background: var(--panel-strong) !important;
+  color: var(--text);
+  border-color: var(--border);
+}
+html[data-theme='ocean'] .map-info-coordinates,
+html[data-theme='ocean'] .map-info .text-mx-primary {
+  color: var(--text) !important;
+}
+html[data-theme='ocean'] .overview-heading {
+  background:
+    linear-gradient(180deg, rgba(6, 14, 24, 0.88) 0%, rgba(8, 20, 34, 0.78) 45%, rgba(6, 14, 24, 0.92) 100%),
+    url('/theme/ocean-1920.webp') center 52% / cover;
+  color: var(--hero-text);
+}
+html[data-theme='ocean'] .marinex-workspace .bg-mx-bg {
+  background-color: var(--panel-solid) !important;
+}
+html[data-theme='ocean'] .wx-vessel { background: transparent; color: var(--text); }
+html[data-theme='ocean'] .wx-vessel.is-active {
+  background: var(--panel-hover);
+  box-shadow: inset 2px 0 0 var(--accent);
+}
+html[data-theme='ocean'] .wx-vessel span { color: var(--text-3); }
+html[data-theme='ocean'] .wx-ais-stats { background: var(--border); }
+html[data-theme='ocean'] .wx-ais-stats div { background: var(--panel-strong); }
+html[data-theme='ocean'] .research-row.is-selected { box-shadow: inset 2px 0 0 var(--accent); }
+html[data-theme='ocean'] .pipeline-strip {
+  background: var(--panel-strong);
+  border-color: var(--border);
+  color: var(--text-2);
+}
+html[data-theme='ocean'] .wx-skeleton {
+  background: linear-gradient(90deg, rgba(255,255,255,0.04), rgba(255,255,255,0.1), rgba(255,255,255,0.04));
+}
+
+html[data-theme='ocean'] .bg-mx-bg,
+html[data-theme='ocean'] .bg-mx-surface,
+html[data-theme='ocean'] .bg-mx-panel,
+html[data-theme='ocean'] .bg-mx-elevated,
+html[data-theme='ocean'] [class*='bg-mx-bg'],
+html[data-theme='ocean'] [class*='bg-mx-surface'],
+html[data-theme='ocean'] [class*='bg-mx-panel'],
+html[data-theme='ocean'] [class*='bg-mx-elevated'],
+html[data-theme='ocean'] [class*='bg-white'] {
+  background-color: var(--panel) !important;
+}
+html[data-theme='ocean'] .text-mx-text,
+html[data-theme='ocean'] .text-black { color: var(--text) !important; }
+html[data-theme='ocean'] .text-mx-secondary { color: var(--text-2) !important; }
+html[data-theme='ocean'] .text-mx-muted { color: var(--text-3) !important; }
+html[data-theme='ocean'] .border-mx-border { border-color: var(--border) !important; }
+
+html[data-theme='ocean'] .marinex-workspace [class*='text-cyan-'],
+html[data-theme='ocean'] .marinex-workspace [class*='text-blue-'],
+html[data-theme='ocean'] .marinex-workspace [class*='text-amber-'],
+html[data-theme='ocean'] .marinex-workspace [class*='text-yellow-'],
+html[data-theme='ocean'] .marinex-workspace [class*='text-red-'],
+html[data-theme='ocean'] .marinex-workspace [class*='text-rose-'],
+html[data-theme='ocean'] .marinex-workspace [class*='text-emerald-'],
+html[data-theme='ocean'] .marinex-workspace [class*='text-slate-'] {
+  color: var(--text-2);
+}
+html[data-theme='ocean'] .marinex-workspace [class*='bg-cyan-9'],
+html[data-theme='ocean'] .marinex-workspace [class*='bg-blue-9'],
+html[data-theme='ocean'] .marinex-workspace [class*='bg-amber-9'],
+html[data-theme='ocean'] .marinex-workspace [class*='bg-yellow-9'],
+html[data-theme='ocean'] .marinex-workspace [class*='bg-red-9'],
+html[data-theme='ocean'] .marinex-workspace [class*='bg-rose-9'],
+html[data-theme='ocean'] .marinex-workspace [class*='bg-emerald-9'],
+html[data-theme='ocean'] .marinex-workspace [class*='bg-slate-9'],
+html[data-theme='ocean'] .marinex-workspace [class*='bg-slate-8'] {
+  background-color: var(--panel-strong);
+}
+html[data-theme='ocean'] .marinex-workspace [class*='border-cyan-'],
+html[data-theme='ocean'] .marinex-workspace [class*='border-blue-'],
+html[data-theme='ocean'] .marinex-workspace [class*='border-slate-'] {
+  border-color: var(--border);
+}
+
+html[data-theme='ocean'] ::-webkit-scrollbar-track { background: transparent; }
+html[data-theme='ocean'] ::-webkit-scrollbar-thumb { background: var(--scrollbar-thumb); }
+
+@media (prefers-reduced-motion: reduce) {
+  .ocean-bg-image,
+  .ocean-bg-placeholder { transition: none; filter: none; transform: none; }
+  html[data-theme='ocean'] .page-hero-scan,
+  html[data-theme='ocean'] .page-hero-flow,
+  html[data-theme='ocean'] .overview-radar,
+  html[data-theme='ocean'] * { animation: none !important; transition: none !important; }
+}
+
+@media (prefers-reduced-transparency: reduce) {
+  html[data-theme='ocean'] .shell-sidebar,
+  html[data-theme='ocean'] .shell-mobile-bar,
+  html[data-theme='ocean'] .workspace-topbar,
+  html[data-theme='ocean'] .mx-panel,
+  html[data-theme='ocean'] .mx-card,
+  html[data-theme='ocean'] .overview-metric,
+  html[data-theme='ocean'] .overview-quick-link,
+  html[data-theme='ocean'] .overview-heading,
+  html[data-theme='ocean'] .research-row,
+  html[data-theme='ocean'] .research-detail,
+  html[data-theme='ocean'] .pipeline-step a,
+  html[data-theme='ocean'] .overview-map-card,
+  html[data-theme='ocean'] .wx-metrics article,
+  html[data-theme='ocean'] .wx-case,
+  html[data-theme='ocean'] .wx-ais-list,
+  html[data-theme='ocean'] .wx-ais-main,
+  html[data-theme='ocean'] .wx-panel,
+  html[data-theme='ocean'] .wx-empty,
+  html[data-theme='ocean'] .wx-log,
+  html[data-theme='ocean'] .cmdk,
+  html[data-theme='ocean'] .map-info,
+  html[data-theme='ocean'] table,
+  html[data-theme='ocean'] [class*='bg-mx-'],
+  html[data-theme='ocean'] [class*='bg-white'] {
+    background: var(--panel-solid) !important;
+    backdrop-filter: none !important;
+  }
+}
+
+@supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+  html[data-theme='ocean'] .shell-sidebar,
+  html[data-theme='ocean'] .shell-mobile-bar,
+  html[data-theme='ocean'] .workspace-topbar,
+  html[data-theme='ocean'] .mx-panel,
+  html[data-theme='ocean'] .mx-card,
+  html[data-theme='ocean'] .overview-metric,
+  html[data-theme='ocean'] .overview-quick-link,
+  html[data-theme='ocean'] .overview-heading,
+  html[data-theme='ocean'] .research-row,
+  html[data-theme='ocean'] .research-detail,
+  html[data-theme='ocean'] .pipeline-step a,
+  html[data-theme='ocean'] .overview-map-card,
+  html[data-theme='ocean'] .wx-metrics article,
+  html[data-theme='ocean'] .wx-case,
+  html[data-theme='ocean'] .wx-ais-list,
+  html[data-theme='ocean'] .wx-ais-main,
+  html[data-theme='ocean'] .wx-panel,
+  html[data-theme='ocean'] .wx-empty,
+  html[data-theme='ocean'] .wx-log,
+  html[data-theme='ocean'] .cmdk,
+  html[data-theme='ocean'] .map-info,
+  html[data-theme='ocean'] table,
+  html[data-theme='ocean'] [class*='bg-mx-'],
+  html[data-theme='ocean'] [class*='bg-white'] {
+    background: var(--panel-solid) !important;
+    backdrop-filter: none !important;
+  }
+}
+
+/* Home keeps its white editorial canvas. Ocean shell text must not wash it out. */
+html[data-theme='ocean'] .landing {
+  background: #ffffff;
+  color: #0a0a0a;
+}
+html[data-theme='ocean'] .landing h1,
+html[data-theme='ocean'] .landing h2,
+html[data-theme='ocean'] .landing h3,
+html[data-theme='ocean'] .landing p,
+html[data-theme='ocean'] .landing a,
+html[data-theme='ocean'] .landing span,
+html[data-theme='ocean'] .landing button,
+html[data-theme='ocean'] .land-brand,
+html[data-theme='ocean'] .land-wordmark,
+html[data-theme='ocean'] .land-footer-logo {
+  color: inherit;
+}
+html[data-theme='ocean'] .land-brand,
+html[data-theme='ocean'] .land-wordmark,
+html[data-theme='ocean'] .land-footer-logo,
+html[data-theme='ocean'] .land-hero-bottom > p {
+  color: #0a0a0a;
+}
+html[data-theme='ocean'] .land-brand small,
+html[data-theme='ocean'] .land-hero-meta,
+html[data-theme='ocean'] .land-hero-desc,
+html[data-theme='ocean'] .land-eyebrow,
+html[data-theme='ocean'] .land-side-note,
+html[data-theme='ocean'] .land-intro-copy > p,
+html[data-theme='ocean'] .land-workflow-head p,
+html[data-theme='ocean'] .land-steps article > span,
+html[data-theme='ocean'] .land-steps p,
+html[data-theme='ocean'] .land-steps article > svg {
+  color: #5b6360;
+}
+html[data-theme='ocean'] .land-hero-bottom em,
+html[data-theme='ocean'] .land-section-heading em,
+html[data-theme='ocean'] .land-workflow-head em,
+html[data-theme='ocean'] .land-intro h2 span {
+  color: #7a7a7a;
+}
+html[data-theme='ocean'] .land-capabilities,
+html[data-theme='ocean'] .land-capabilities h2,
+html[data-theme='ocean'] .land-capabilities p,
+html[data-theme='ocean'] .land-capabilities a,
+html[data-theme='ocean'] .land-capabilities span {
+  color: #ffffff;
+}
+html[data-theme='ocean'] .land-capabilities .land-eyebrow.light,
+html[data-theme='ocean'] .land-capabilities .land-section-heading em,
+html[data-theme='ocean'] .land-capabilities .land-section-heading > p,
+html[data-theme='ocean'] .land-capabilities .land-cap-num,
+html[data-theme='ocean'] .land-capabilities .land-cap-detail,
+html[data-theme='ocean'] .land-capabilities .land-cap-note {
+  color: #8e9a98;
+}
+html[data-theme='ocean'] .land-closing,
+html[data-theme='ocean'] .land-closing h2,
+html[data-theme='ocean'] .land-closing p,
+html[data-theme='ocean'] .land-closing a,
+html[data-theme='ocean'] .land-closing span {
+  color: #0a0a0a;
+}
+html[data-theme='ocean'] .land-closing .land-eyebrow,
+html[data-theme='ocean'] .land-closing-content em {
+  color: #5f5a35;
+}
+html[data-theme='ocean'] .land-nav-cta:hover,
+html[data-theme='ocean'] .land-round-link:hover .land-arrow {
+  color: #ffffff;
+}
+html[data-theme='ocean'] .land-primary-btn {
+  color: #ffffff;
+}

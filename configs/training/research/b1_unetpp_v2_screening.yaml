@@ -1,0 +1,59 @@
+schema: real_s1_research_screening_v1
+status: screening
+screening_architecture_id: B1
+experiment_id_template: b1_unetpp_real_s1_seed{seed}
+research_hypothesis: B1 U-Net++ nested skips vs B0 U-Net on REAL_S1_V2 (12 epoch screening).
+dataset:
+  version: REAL_S1_V2
+  manifest: data/manifests/REAL_S1_V2.csv
+  split_file: data/splits/real_s1_v2_split.json
+  preprocessing: P0
+  manifest_sha256: b03e6b9caf158f5f2bfa3ccb8d00e01e2185a3d808d8c0f3605459085438a74a
+  split_sha256: 1fa93acd1b1b8c2fe137ef2c941395408ed1c504a4166c5a240742e97f9aa1f7
+model:
+  name: unet_plus_plus
+  variant_id: B0
+  in_channels: 2
+  num_classes: 1
+  base_features: 32
+  initialization: random
+training:
+  loss: BCEWithDiceLoss
+  dice_mode: per_sample
+  optimizer: adamw
+  optimizer_param_groups: legacy
+  lr: 0.001
+  weight_decay: 0.0001
+  scheduler: cosine
+  pos_weight: auto_train_manifest_pixels
+  tile: 256
+  crops_per_image: 4
+  positive_fraction: 0.5
+  augment_train: true
+  batch_size: 2
+  grad_accumulation: 1
+  amp: false
+  epochs: 12
+  patience: 5
+  selection: full_val
+  val_scenes_official: 386
+gates:
+  require_v2_manifest_hash: true
+  require_v2_split_hash: true
+  forbid_checkpoint_warm_start: true
+  forbid_test_locked_test_for_selection: true
+inventory:
+  train_n: 1797
+  val_n: 386
+  test_n: 384
+  locked_test_n: 450
+  open_set_train: 1797
+  open_set_val: 386
+thermal_guard:
+  enabled: true
+  poll_interval_seconds: 2
+  pause_temperature_c: 86
+  resume_temperature_c: 80
+  resume_stable_polls: 3
+  hard_stop_temperature_c: 95
+  sensor_error_limit: 3

@@ -42,7 +42,7 @@ export const RadialScore: React.FC<RadialScoreProps> = ({
             cx={size / 2}
             cy={size / 2}
             r={radius}
-            stroke="#1e293b"
+            stroke="#dedede"
             strokeWidth={strokeWidth}
             fill="transparent"
           />
@@ -62,7 +62,7 @@ export const RadialScore: React.FC<RadialScoreProps> = ({
           />
         </svg>
         <div className="absolute inset-0 flex flex-col items-center justify-center">
-          <span className="font-mono text-xs font-black tracking-tight text-white">
+          <span className="font-mono text-xs font-black tracking-tight text-mx-text">
             {clampedScore.toFixed(0)}
           </span>
           <span className="text-[8px] font-mono text-slate-500 uppercase -mt-0.5">%</span>

@@ -1,0 +1,12 @@
+# B0 / REAL_S1 research thermal latch defaults (single source for ThermalGuard).
+thermal_guard:
+  enabled: true
+  poll_interval_seconds: 2
+  pause_temperature_c: 86
+  resume_temperature_c: 80
+  resume_stable_polls: 3
+  hard_stop_temperature_c: 95
+  sensor_error_limit: 3
+  log_events: true
+  checkpoint_on_pause: true
+  device_index: 0

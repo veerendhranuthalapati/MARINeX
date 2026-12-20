@@ -102,20 +102,35 @@ def point_in_bbox(lon: float, lat: float, bbox: List[float]) -> bool:
 
 
 def point_to_polygon_distance_km(lat: float, lon: float, poly_coords: List[List[float]]) -> float:
-    """Calculate minimum great-circle distance from a point to polygon boundary or 0 if inside."""
+    """Calculate minimum geodesic distance (km) from a point to polygon boundary/edges, or 0 if inside."""
+    if not poly_coords or len(poly_coords) < 3:
+        return float("inf")
     pt = Point(lon, lat)
     poly = Polygon(poly_coords)
-    if poly.contains(pt):
+    if poly.contains(pt) or poly.touches(pt):
         return 0.0
 
-    # Approximate distance to exterior ring vertices and edges
-    min_dist = float("inf")
-    for vertex in poly_coords:
-        dist = haversine_km(lat, lon, vertex[1], vertex[0])
-        if dist < min_dist:
-            min_dist = dist
+    # Closest point on polygon boundary in lon/lat degrees, then geodesic haversine
+    from shapely.ops import nearest_points
 
-    return min_dist
+    nearest_on_boundary, _ = nearest_points(poly.boundary, pt)
+    return haversine_km(lat, lon, nearest_on_boundary.y, nearest_on_boundary.x)
+
+
+def geodesic_buffer_bbox(
+    bbox: List[float], buffer_km: float
+) -> List[float]:
+    """Expand [min_lon, min_lat, max_lon, max_lat] by buffer_km using local spherical metrics."""
+    min_lon, min_lat, max_lon, max_lat = bbox
+    mean_lat = 0.5 * (min_lat + max_lat)
+    dlat = buffer_km / 111.132
+    dlon = buffer_km / max(10.0, 111.320 * math.cos(math.radians(mean_lat)))
+    return [
+        max(-180.0, min_lon - dlon),
+        max(-90.0, min_lat - dlat),
+        min(180.0, max_lon + dlon),
+        min(90.0, max_lat + dlat),
+    ]
 
 
 def trajectory_intersects_polygon(points: List[Tuple[float, float]], poly_coords: List[List[float]]) -> bool:

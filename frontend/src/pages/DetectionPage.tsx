@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { useSearchParams, useNavigate } from 'react-router-dom';
+import { Link, useSearchParams, useNavigate } from 'react-router-dom';
 import { MarineXApi } from '../services/api';
 import { SatelliteScene, Incident, DetectionRunResult } from '../types';
 import { CategoryBadge } from '../components/investigation/CategoryBadge';
@@ -31,10 +31,12 @@ export const DetectionPage: React.FC = () => {
   const [scenes, setScenes] = useState<SatelliteScene[]>([]);
   const [selectedSceneId, setSelectedSceneId] = useState<string>('');
   const [detectorType, setDetectorType] = useState<string>('unet');
-  const [confidenceThreshold, setConfidenceThreshold] = useState<number>(0.35);
+  const [confidenceThreshold, setConfidenceThreshold] = useState<number>(0.70);
   const [detecting, setDetecting] = useState<boolean>(false);
   const [detectionResult, setDetectionResult] = useState<DetectionRunResult | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [loadingIncidents, setLoadingIncidents] = useState(true);
+  const [inputError, setInputError] = useState<string | null>(null);
 
   useEffect(() => {
     void (async () => {
@@ -48,6 +50,9 @@ export const DetectionPage: React.FC = () => {
         if (pick) setSelectedIncidentId(pick);
       } catch (err) {
         console.error('Failed to load incidents:', err);
+        setInputError('Incidents could not be loaded. Check the backend connection and try again.');
+      } finally {
+        setLoadingIncidents(false);
       }
     })();
   }, [searchParams]);
@@ -60,6 +65,7 @@ export const DetectionPage: React.FC = () => {
       return;
     }
     void (async () => {
+      setInputError(null);
       try {
         const detail = await MarineXApi.getIncidentDetail(selectedIncidentId);
         setIncidentDetail(detail);
@@ -75,6 +81,7 @@ export const DetectionPage: React.FC = () => {
         }
       } catch (err) {
         console.error('Failed to load incident scenes:', err);
+        setInputError('The selected incident’s scenes could not be loaded.');
       }
     })();
   }, [selectedIncidentId, searchParams]);
@@ -107,7 +114,6 @@ export const DetectionPage: React.FC = () => {
 
   return (
     <div className="space-y-12">
-      <Hyp3ProcessingPanel />
       {/* Editorial Header */}
       <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-6 pb-8 border-b border-mx-border/80">
         <div className="space-y-3">
@@ -115,7 +121,7 @@ export const DetectionPage: React.FC = () => {
             <span className="text-[10px] font-mono tracking-widest uppercase text-mx-secondary px-2 py-0.5 border border-mx-border rounded">
               SEGMENTATION BENCHMARK & INFERENCE
             </span>
-            <CategoryBadge category="INFERRED" size="xs" />
+            <CategoryBadge category="INFERRED" label="MODEL OUTPUT" size="xs" />
           </div>
 
           <h1 className="text-4xl sm:text-6xl font-display font-extrabold tracking-tighter text-mx-text">
@@ -123,7 +129,7 @@ export const DetectionPage: React.FC = () => {
           </h1>
 
           <p className="text-sm sm:text-base font-heading text-mx-secondary font-light max-w-3xl">
-            Execute pixel-level neural inference on calibrated Sentinel-1 C-band Synthetic Aperture Radar scenes to identify damped oil slicks while discriminating low-wind look-alikes.
+            Explore Sentinel-1 scenes and run available detection methods. Potential slicks and look-alikes require analyst review.
           </p>
         </div>
 
@@ -138,6 +144,10 @@ export const DetectionPage: React.FC = () => {
         </button>
       </div>
 
+      {inputError && <p role="alert" className="workspace-inline-alert">{inputError}</p>}
+      {!loadingIncidents && !inputError && !incidents.length && <section className="workspace-guidance"><div className="workspace-guidance-icon"><Scan size={22} /></div><div><span className="workspace-guidance-kicker">DETECTION WORKSPACE</span><h2>Start with an incident and a scene.</h2><p>Select an available incident and its imagery to configure detection. Model output requires analyst review.</p><div className="workspace-guidance-links"><Link to="/investigations">Open investigations <ArrowUpRight size={14} /></Link><Link to="/satellite-discovery">Explore satellite scenes <ArrowUpRight size={14} /></Link></div></div></section>}
+      <Hyp3ProcessingPanel />
+
       {/* Two Column Layout: Controls on Left, Visual Comparator on Right */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
         {/* Left Column: Model & Scene Selector (4 cols) */}
@@ -147,7 +157,7 @@ export const DetectionPage: React.FC = () => {
               <span className="text-xs font-mono font-bold uppercase tracking-wider text-mx-secondary">
                 Inference Configuration
               </span>
-              <span className="text-[10px] font-mono text-cyan-400">SENTINEL-1 C-BAND</span>
+              <span className="text-[10px] font-mono token-info">SENTINEL-1 C-BAND</span>
             </div>
 
             <div className="space-y-2">
@@ -155,9 +165,10 @@ export const DetectionPage: React.FC = () => {
                 Incident (ledger binding)
               </label>
               <select
+                aria-label="Incident (ledger binding)"
                 value={selectedIncidentId}
                 onChange={(e) => setSelectedIncidentId(e.target.value)}
-                className="w-full px-3 py-2 rounded bg-mx-panel border border-mx-border text-xs font-mono text-mx-text focus:outline-none focus:border-cyan-400"
+                className="w-full px-3 py-2 rounded bg-mx-panel border border-mx-border text-xs font-mono text-mx-text focus:outline-none focus:border-[var(--focus)]"
               >
                 {incidents.map((inc) => (
                   <option key={inc.id} value={inc.id}>
@@ -169,7 +180,7 @@ export const DetectionPage: React.FC = () => {
               {incidentDetail?.status_label && (
                 <p className="text-[10px] font-mono text-mx-muted">
                   Status:{' '}
-                  <span className="text-cyan-400 font-bold uppercase">{incidentDetail.status_label}</span>
+                  <span className="token-info font-bold uppercase">{incidentDetail.status_label}</span>
                 </p>
               )}
             </div>
@@ -180,9 +191,10 @@ export const DetectionPage: React.FC = () => {
                 Target SAR Swath
               </label>
               <select
+                aria-label="Target SAR Swath"
                 value={selectedSceneId}
                 onChange={(e) => setSelectedSceneId(e.target.value)}
-                className="w-full px-3 py-2 rounded bg-mx-panel border border-mx-border text-xs font-mono text-mx-text focus:outline-none focus:border-cyan-400"
+                className="w-full px-3 py-2 rounded bg-mx-panel border border-mx-border text-xs font-mono text-mx-text focus:outline-none focus:border-[var(--focus)]"
               >
                 {scenes.map((s) => (
                   <option key={s.id} value={s.id}>
@@ -195,32 +207,34 @@ export const DetectionPage: React.FC = () => {
             {/* Model Architecture Selector */}
             <div className="space-y-2">
               <label className="text-[11px] font-mono uppercase text-mx-secondary block">
-                Neural Architecture
+                Detection method
               </label>
               <div className="space-y-2">
                 {[
                   {
                     id: 'segformer',
                     name: 'SegFormer (Hierarchical Transformer)',
-                    detail: 'MiT-B0 Encoder • IoU 0.8940 • Dice 0.9440',
-                    badge: 'PRIMARY',
+                    detail: 'Not available through the scene detection endpoint',
+                    badge: 'UNAVAILABLE',
+                    unavailable: true,
                   },
                   {
                     id: 'unetpp',
                     name: 'U-Net++ (Nested Dense Skips)',
-                    detail: 'ResNet34 Backbone • IoU 0.9340 • Dice 0.9659',
-                    badge: 'ADVANCED',
+                    detail: 'Not available through the scene detection endpoint',
+                    badge: 'UNAVAILABLE',
+                    unavailable: true,
                   },
                   {
                     id: 'unet',
                     name: 'U-Net Baseline (BCE+Dice)',
-                    detail: 'Standard ConvNet • IoU 0.9476 • Dice 0.9731',
+                    detail: 'Available production model path; benchmark is synthetic',
                     badge: 'BASELINE',
                   },
                   {
                     id: 'classical',
                     name: 'Adaptive Otsu + Dark Spot Filter',
-                    detail: 'Classical Vision • IoU 0.3652 • False Alarm 63%',
+                    detail: 'Classical baseline; results require review',
                     badge: 'LEGACY',
                   },
                   {
@@ -232,22 +246,24 @@ export const DetectionPage: React.FC = () => {
                   {
                     id: 'sos_vv_experimental',
                     name: 'SOS VV-only U-Net (experimental)',
-                    detail: '256×256 SOS patches • Dice 0.78 val • NOT production',
+                    detail: '256×256 SOS patch workflow • not production',
                     badge: 'EXPERIMENTAL',
                   },
                   {
                     id: 'cantarell_v3_experimental',
                     name: 'Cantarell V3 U-Net (experimental)',
-                    detail: '600×800 Cantarell PNG • test Dice 0.75 @0.5 • NOT production',
+                    detail: '600×800 Cantarell PNG workflow • not production',
                     badge: 'CANTARELL V3',
                   },
                 ].map((m) => (
-                  <div
+                  <button
+                    type="button"
                     key={m.id}
+                    disabled={m.unavailable}
                     onClick={() => setDetectorType(m.id)}
-                    className={`p-3 rounded-lg border text-left cursor-pointer transition-all ${
+                    className={`w-full p-3 rounded-lg border text-left transition-all disabled:opacity-50 disabled:cursor-not-allowed ${
                       detectorType === m.id
-                        ? 'border-cyan-500/50 bg-cyan-950/20 text-mx-text'
+                        ? 'border-[var(--focus)] bg-mx-elevated text-mx-text'
                         : 'border-monochrome-850 bg-mx-panel/30 text-mx-secondary hover:border-mx-border'
                     }`}
                   >
@@ -258,7 +274,7 @@ export const DetectionPage: React.FC = () => {
                       </span>
                     </div>
                     <p className="text-[10px] font-mono text-mx-muted mt-1">{m.detail}</p>
-                  </div>
+                  </button>
                 ))}
               </div>
             </div>
@@ -266,25 +282,26 @@ export const DetectionPage: React.FC = () => {
             {/* Probability Threshold Slider */}
             <div className="space-y-2 pt-2 border-t border-mx-border">
               <div className="flex justify-between text-xs font-mono">
-                <span className="text-mx-secondary">Calibrated Decision Threshold</span>
-                <span className="text-cyan-400 font-bold">{confidenceThreshold.toFixed(2)}</span>
+                <span className="text-mx-secondary">Decision threshold</span>
+                <span className="token-info font-bold">{confidenceThreshold.toFixed(2)}</span>
               </div>
               <input
                 type="range"
+                aria-label="Decision threshold"
                 min="0.10"
                 max="0.90"
                 step="0.05"
                 value={confidenceThreshold}
                 onChange={(e) => setConfidenceThreshold(parseFloat(e.target.value))}
-                className="w-full h-1.5 bg-mx-elevated rounded-lg appearance-none cursor-pointer accent-cyan-400"
+                className="w-full h-1.5 bg-mx-elevated rounded-lg appearance-none cursor-pointer accent-[var(--focus)]"
               />
               <span className="text-[10px] font-mono text-mx-muted block">
-                Empirical optimal F1 threshold: 0.35 (ECE: 0.042)
+                The frozen synthetic benchmark uses 0.70; this control sets the requested run threshold.
               </span>
             </div>
 
             {isSosExperimental && (
-              <p className="text-[10px] font-mono text-amber-300/90 border border-amber-500/20 rounded p-2">
+              <p className="text-[10px] font-mono token-warn border border-mx-border rounded p-2">
                 Production scene segmentation is disabled. Use the SOS patch panel below for compatible inputs.
               </p>
             )}
@@ -319,7 +336,7 @@ export const DetectionPage: React.FC = () => {
                 </div>
                 <div className="flex justify-between py-1">
                   <span className="text-mx-muted">Calibration</span>
-                  <span className="text-mx-text">Sigma0 Radiometric dB</span>
+                  <span className="text-mx-text">See source metadata</span>
                 </div>
               </div>
             </div>
@@ -332,82 +349,31 @@ export const DetectionPage: React.FC = () => {
             <div className="flex items-center justify-between pb-3 border-b border-mx-border">
               <div>
                 <span className="text-[10px] font-mono uppercase tracking-widest text-mx-muted block mb-0.5">
-                  VISUAL GROUND TRUTH COMPARATOR
+                  DEMO IMAGE COMPARATOR
                 </span>
                 <h3 className="text-lg font-heading font-bold text-mx-text">
-                  Sentinel-1 SAR vs. Neural Slick Segmentation
+                  Sample SAR and sample mask
                 </h3>
               </div>
-              <span className="text-xs font-mono text-cyan-400">
+              <span className="text-xs font-mono token-info">
                 {detectionResult ? `${detectionResult.slicks_detected} slicks segmented` : 'Interactive Slider'}
               </span>
             </div>
 
             {/* Visual Comparison Slider */}
-            <div className="relative rounded-xl overflow-hidden border border-mx-border/80 bg-[#070c14] shadow-2xl">
+            <div className="sar-frame relative rounded-xl overflow-hidden border border-mx-border/80 shadow-2xl">
               <ComparisonSlider
                 leftImageSrc="/samples/sar_sample.png"
                 rightImageSrc="/samples/mask_sample.png"
                 leftLabel="Level-1 C-Band SAR (VV)"
-                rightLabel="SegFormer Output (Calibrated)"
+                rightLabel="Sample mask (demo)"
               />
             </div>
           </div>
 
-          {/* Model Evaluation Metrics Summary Table */}
-          <div className="p-6 rounded-xl border border-mx-border/80 bg-mx-bg/60 space-y-4">
-            <span className="text-xs font-mono font-bold uppercase tracking-wider text-mx-secondary block pb-2 border-b border-mx-border">
-              Strict Zero-Leakage Test Set Evaluation
-            </span>
-
-            <div className="overflow-x-auto">
-              <table className="w-full text-xs font-mono">
-                <thead>
-                  <tr className="text-mx-muted border-b border-mx-border text-left">
-                    <th className="py-2 pr-4 font-normal">MODEL</th>
-                    <th className="py-2 px-3 font-normal">IOU</th>
-                    <th className="py-2 px-3 font-normal">DICE</th>
-                    <th className="py-2 px-3 font-normal">PRECISION</th>
-                    <th className="py-2 px-3 font-normal">RECALL</th>
-                    <th className="py-2 pl-3 font-normal">FALSE ALARM</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-mx-border">
-                  <tr className="text-mx-secondary">
-                    <td className="py-2.5 pr-4 text-mx-secondary">Classical Otsu Baseline</td>
-                    <td className="py-2.5 px-3">0.3652</td>
-                    <td className="py-2.5 px-3">0.5350</td>
-                    <td className="py-2.5 px-3">0.3654</td>
-                    <td className="py-2.5 px-3">0.9981</td>
-                    <td className="py-2.5 pl-3 text-rose-400">63.4%</td>
-                  </tr>
-                  <tr className="text-mx-secondary">
-                    <td className="py-2.5 pr-4 text-mx-secondary">U-Net Baseline (BCE+Dice)</td>
-                    <td className="py-2.5 px-3">0.9476</td>
-                    <td className="py-2.5 px-3">0.9731</td>
-                    <td className="py-2.5 px-3">0.9487</td>
-                    <td className="py-2.5 px-3">0.9988</td>
-                    <td className="py-2.5 pl-3 text-emerald-400">5.1%</td>
-                  </tr>
-                  <tr className="text-mx-secondary">
-                    <td className="py-2.5 pr-4 text-mx-secondary">U-Net++ (Nested Skips)</td>
-                    <td className="py-2.5 px-3">0.9340</td>
-                    <td className="py-2.5 px-3">0.9659</td>
-                    <td className="py-2.5 px-3">0.9668</td>
-                    <td className="py-2.5 px-3">0.9650</td>
-                    <td className="py-2.5 pl-3 text-emerald-400">3.3%</td>
-                  </tr>
-                  <tr className="text-cyan-300 bg-cyan-950/10 font-bold">
-                    <td className="py-2.5 pr-4">SegFormer (Primary Model)</td>
-                    <td className="py-2.5 px-3">0.8940</td>
-                    <td className="py-2.5 px-3">0.9440</td>
-                    <td className="py-2.5 px-3">0.9749</td>
-                    <td className="py-2.5 px-3">0.9151</td>
-                    <td className="py-2.5 pl-3 text-emerald-400">2.5%</td>
-                  </tr>
-                </tbody>
-              </table>
-            </div>
+          <div className="p-6 rounded-xl border border-mx-border bg-mx-panel space-y-3">
+            <h3 className="text-sm font-heading font-bold text-mx-text">Benchmark context</h3>
+            <p className="text-sm text-mx-secondary leading-relaxed">The frozen baseline benchmark is synthetic. Real Sentinel-1 precision and recall are not shown here because this page is not connected to a verified evaluation result. The locked test set is not used by this interface.</p>
           </div>
         </div>
       </div>

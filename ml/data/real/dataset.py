@@ -89,43 +89,55 @@ def _read_cache_index(cache_dir: Optional[Path]) -> Dict[str, Dict[str, Any]]:
     return out
 
 
-def available_rows(csv_path: Path,
-                   cache_dir: Optional[Path] = None) -> List[ManifestRow]:
-    """Rows available for training: downloaded+verified raw OR compact-cache npz.
+def available_rows(
+    csv_path: Path,
+    cache_dir: Optional[Path] = None,
+    include_locked_test: bool = False,
+    splits: Optional[List[str]] = None,
+    strict: bool = False,
+    split_json: Optional[Path] = None,
+) -> List[ManifestRow]:
+    """Rows available for open-set loading: verified raw TIFF pairs and/or compact NPZ.
 
     Cached-only rows carry ``image_abs_path``/``mask_rel_path`` pointing at the
-    compact npz (provenance enriched from the cache index). Rows with neither a
-    verified raw product nor a verified cached npz are excluded.
+    compact npz (provenance from cache index; manifest ``downloaded`` is unchanged).
+
+    ``LOCKED_TEST`` is never returned unless ``include_locked_test=True`` (holdout
+    tooling only). Default research training must use TRAIN+VAL via split filters
+    in the trainer, not via trusting the caller to omit TEST.
     """
-    _int_fields = {"member_index", "image_size_bytes", "width", "height",
-                   "channels", "positive_pixels"}
+    from .open_set_inventory import InventoryError, resolve_open_set_rows
+
     if cache_dir is None:
         cache_dir = default_cache_dir()
-    rows = downloaded_rows(csv_path)
-    present = {r.sample_id for r in rows}
-    index = _read_cache_index(cache_dir)
-    if not index:
-        return rows
-    by_id: Dict[str, Dict[str, Any]] = {}
-    for d in load_manifest_rows(csv_path):
-        by_id[d.get("sample_id")] = d
-    extra: List[ManifestRow] = []
-    for sample_id, info in index.items():
-        if sample_id in present or sample_id not in by_id:
-            continue
-        d = by_id[sample_id]
-        kwargs = dict(d)
-        kwargs["klass"] = d.get("class")
-        kwargs.pop("class", None)
-        kwargs["downloaded"] = True
-        kwargs["image_abs_path"] = str(Path(cache_dir) / (sample_id + ".npz"))
-        kwargs["mask_rel_path"] = kwargs["image_abs_path"]
-        kwargs["validation_status"] = "verified"
-        for k in _int_fields:
-            v = info.get(k)
-            kwargs[k] = int(v) if v not in (None, "") else None
-        extra.append(ManifestRow(**kwargs))
-    return rows + extra
+    if split_json is None:
+        split_json = csv_path.resolve().parents[1] / "splits" / "real_s1_v1_split.json"
+        if "REAL_S1_V2" in csv_path.name:
+            alt = csv_path.resolve().parents[1] / "splits" / "real_s1_v2_split.json"
+            if alt.is_file():
+                split_json = alt
+        if not split_json.exists():
+            split_json = Path(__file__).resolve().parents[3] / "data/splits/real_s1_v1_split.json"
+    try:
+        res = resolve_open_set_rows(
+            csv_path,
+            split_json,
+            cache_dir,
+            include_locked_test=include_locked_test,
+            splits=splits,
+        )
+    except InventoryError:
+        raise
+    if strict and res.duplicate_index_ids:
+        raise InventoryError(
+            "duplicate cache_index sample_id(s): %s" % res.duplicate_index_ids[:10]
+        )
+    if strict and not include_locked_test and res.locked_in_index:
+        raise InventoryError(
+            "LOCKED_TEST in cache index (%d rows); quarantine before training"
+            % len(res.locked_in_index)
+        )
+    return res.rows
 
 
 def tile_coords(h: int, w: int, tile: int = DEFAULT_TILE) -> List[Tuple[int, int, int, int]]:
@@ -203,9 +215,22 @@ class RealS1Dataset(Dataset):
         brightness_db: float = 0.0,
         worker_seed_fix: bool = False,
         sampling_tables: Optional[dict] = None,
+        scene_norm: str = "",
+        scene_norm_ref: Optional[Tuple[float, float]] = None,
+        scene_norm_cache: Optional[Dict[str, Dict[str, Any]]] = None,
     ):
         self.brightness_db = float(brightness_db)
         self.sampling_tables = sampling_tables
+        self.scene_norm = scene_norm or ""
+        self.scene_norm_ref = scene_norm_ref
+        self.scene_norm_cache = scene_norm_cache
+        self.scene_norm_audit: Dict[str, Dict[str, float]] = {}
+        if self.scene_norm not in ("", "median"):
+            raise ValueError("scene_norm must be empty or 'median'")
+        if self.scene_norm == "median" and (
+            scene_norm_ref is None or len(scene_norm_ref) != 2
+        ):
+            raise ValueError("scene_norm median requires scene_norm_ref")
         if sampling_tables is not None and set(splits) != {"TRAIN"}:
             raise ValueError("weighted sampling is TRAIN-only")
         if not np.isfinite(self.brightness_db) or not 0 <= self.brightness_db <= 3:
@@ -381,6 +406,24 @@ class RealS1Dataset(Dataset):
     def __getitem__(self, index: int) -> Tuple[torch.Tensor, torch.Tensor, Dict[str, Any]]:
         item = self.items[index % len(self.items)]
         img, mask = self._get_pair(item)
+        scene_meta = None
+        scene_cached_medians = None
+        if self.scene_norm == "median":
+            from .scene_norm import normalize_crop, normalize_scene
+            sid = item["sample_id"]
+            if self.scene_norm_cache is not None and sid in self.scene_norm_cache:
+                entry = self.scene_norm_cache[sid]
+                medians = (float(entry["scene_median_ch0"]), float(entry["scene_median_ch1"]))
+                inv_frac = float(entry["invalid_fraction"])
+                scene_cached_medians = medians
+            else:
+                img, medians, inv_frac = normalize_scene(img, self.scene_norm_ref)
+            scene_meta = {
+                "scene_median_ch0": medians[0],
+                "scene_median_ch1": medians[1],
+                "invalid_fraction": inv_frac,
+            }
+            self.scene_norm_audit[sid] = scene_meta
         if self.sampling_tables is None:
             self._ensure_positive_origins(item, mask)
         h, w = img.shape[:2]
@@ -418,12 +461,17 @@ class RealS1Dataset(Dataset):
                 draw = "uniform"
         tile_img = img[y:y + self.tile, x:x + self.tile]
         tile_mask = mask[y:y + self.tile, x:x + self.tile]
+        if scene_cached_medians is not None:
+            from .scene_norm import normalize_crop
+            tile_img = normalize_crop(tile_img, scene_cached_medians, self.scene_norm_ref)
         if self.augment:
             tile_img, tile_mask = self._augment(tile_img, tile_mask)
         img_t, mask_t, meta = self._to_tensors(tile_img, tile_mask, item)
         meta["draw"] = draw
         if self.sampling_tables is not None:
             meta["zero_overlap_blob_crop"] = blob_crop
+        if scene_meta is not None:
+            meta.update(scene_meta)
         return img_t, mask_t, meta
 
     def _augment(self, img: np.ndarray, mask: np.ndarray) -> Tuple[np.ndarray, np.ndarray]:
@@ -481,3 +529,37 @@ def sar_collate_fn(batch):
     masks = torch.stack([b[1] for b in batch], dim=0)
     meta = [b[2] for b in batch]
     return images, masks, meta
+
+
+class SceneGroupedSampler(torch.utils.data.Sampler[int]):
+    """Opt-in block-shuffle sampler: take K scenes, pool & shuffle their crops.
+
+    With ``block_size=8`` (default) and ``RealS1Dataset.cache_max=64``, all K
+    scenes stay resident in the LRU cache while their pooled crops are shuffled
+    and batched, so each 2048x2048 NPZ loads once per epoch while mixing scenes
+    within each batch.
+    """
+
+    def __init__(self, dataset: RealS1Dataset, seed: int = 42, block_size: int = 8):
+        self.dataset = dataset
+        self.seed = int(seed)
+        self.block_size = max(1, int(block_size))
+        self.epoch = 0
+
+    def set_epoch(self, epoch: int) -> None:
+        self.epoch = int(epoch)
+
+    def __len__(self) -> int:
+        return len(self.dataset)
+
+    def __iter__(self):
+        n_items = len(self.dataset.items)
+        crops = self.dataset.crops_per_image
+        rng = np.random.RandomState(self.seed + self.epoch * 10_007)
+        order = rng.permutation(n_items)
+        for start in range(0, n_items, self.block_size):
+            block = order[start:start + self.block_size]
+            pool = [int(i) + c * n_items for i in block for c in range(crops)]
+            rng.shuffle(pool)
+            for idx in pool:
+                yield idx

@@ -63,6 +63,7 @@ from ml.data.real.dataset import (RealS1Dataset, available_rows, load_npz_member
 from ml.evaluation import real_s1_val
 from ml.evaluation.metrics import compute_pixel_metrics
 from ml.models.registry import build_model
+from ml.models.research.modular_unet import ModularResearchUNet
 from ml.utils.gpu_safety import (THERMAL_EXIT_CODE, GpuSafetyWatcher, ThermalEmergency,
                                  load_policy, read_gpu_temp_once)
 
@@ -612,81 +613,102 @@ def sha256_file(path: Path) -> str:
 # --------------------------------------------------------------------------- #
 # Evaluation helpers (full-coverage raster tiling)
 # --------------------------------------------------------------------------- #
-def _load_pair(r):
+# Opt-in scene-norm reference. None keeps the historical clip-only path.
+_SCENE_NORM_REF = None
+_SCENE_NORM_CACHE = None
+
+
+def _load_raw_pair(r):
+    """Load the cached raster and mask with no normalization."""
     import tifffile
+    if str(r.image_abs_path).endswith(".npz"):
+        img = load_npz_member(r.image_abs_path, "img.npy", dtype=np.float32)
+        mask = load_npz_member(r.image_abs_path, "mask.npy", dtype=np.uint8)
+    else:
+        with tifffile.TiffFile(r.image_abs_path, mode="r") as tf:
+            img = np.asarray(tf.asarray(), dtype=np.float32)
+        if img.ndim == 3 and img.shape[0] in (1, 2) and img.shape[1] > img.shape[2]:
+            img = img.transpose(1, 2, 0)
+        with tifffile.TiffFile(storage.abspath(r.mask_rel_path), mode="r") as tf:
+            mask = np.asarray(tf.asarray(), dtype=np.uint8)
+    return img, mask
+
+
+def _load_pair(r):
     try:
-        if str(r.image_abs_path).endswith(".npz"):
-            img = load_npz_member(r.image_abs_path, "img.npy", dtype=np.float32)
-            mask = load_npz_member(r.image_abs_path, "mask.npy", dtype=np.uint8)
-        else:
-            with tifffile.TiffFile(r.image_abs_path, mode="r") as tf:
-                img = np.asarray(tf.asarray(), dtype=np.float32)
-            if img.ndim == 3 and img.shape[0] in (1, 2) and img.shape[1] > img.shape[2]:
-                img = img.transpose(1, 2, 0)
-            with tifffile.TiffFile(storage.abspath(r.mask_rel_path), mode="r") as tf:
-                mask = np.asarray(tf.asarray(), dtype=np.uint8)
+        img, mask = _load_raw_pair(r)
+        if _SCENE_NORM_REF is not None:
+            from ml.data.real.scene_norm import normalize_crop, normalize_scene
+            sid = getattr(r, "sample_id", None)
+            if _SCENE_NORM_CACHE is not None and sid in _SCENE_NORM_CACHE:
+                entry = _SCENE_NORM_CACHE[sid]
+                img = normalize_crop(
+                    img,
+                    (float(entry["scene_median_ch0"]), float(entry["scene_median_ch1"])),
+                    _SCENE_NORM_REF,
+                )
+            else:
+                img, _medians, _inv = normalize_scene(img, _SCENE_NORM_REF)
+            return img, mask
         return normalize_raster(img), mask
     except Exception:  # noqa: BLE001
         return None, None
 
 
 def make_safety_watcher(args, telemetry: "TelemetryState", log, device: str,
-                        log_dir=None, _reader=None, _sleep=None):
-    """GPU thermal safety from configs/gpu_safety.yaml (flags may only tighten).
+                        log_dir=None, _reader=None, _sleep=None, stop_path=None):
+    """CUDA thermal latch via ``ml.training.thermal_guard.ThermalGuard``.
 
-    Mandatory on CUDA -- it cannot be disabled from the command line. Pauses
-    at pause_c until resume_c; raises ThermalEmergency at emergency_stop_c or
-    after max_pause_s (main() exits with THERMAL_EXIT_CODE so the supervisor
-    cools the GPU down and resumes from the last checkpoint). Pure execution
-    pacing: data order, math and outputs are unchanged.
+    Uses ``thermal_guard`` YAML (B0 defaults 86/80/95 with 3-poll hysteresis).
+    CLI ``--thermal-*`` flags may only tighten thresholds. Legacy
+    ``GpuSafetyWatcher`` is retained for non-training utilities only.
     """
     if device != "cuda":
         return None
-    policy = load_policy(pause_c=args.thermal_pause_c, resume_c=args.thermal_resume_c,
-                         emergency_stop_c=args.thermal_emergency_c)
-    state = {"prev": None}
-    events_path = thermal_state_path = None
-    if log_dir is not None:
-        logs = Path(log_dir)
-        events_path = logs / "thermal_events.jsonl"
-        thermal_state_path = logs / "thermal_state.json"
+    from ml.training.thermal_guard import ThermalGuard, merge_thermal_guard_config
 
-    def _write_thermal_state(body: dict) -> None:
-        if thermal_state_path is None:
-            return
-        thermal_state_path.parent.mkdir(parents=True, exist_ok=True)
-        body.setdefault("updated_at", datetime.now(timezone.utc).isoformat())
-        thermal_state_path.write_text(json.dumps(body, indent=2), encoding="utf-8")
+    tg_section = getattr(args, "_thermal_guard_yaml", None)
+    tg_cfg = merge_thermal_guard_config(
+        tg_section,
+        pause_c=args.thermal_pause_c,
+        resume_c=args.thermal_resume_c,
+        emergency_c=args.thermal_emergency_c,
+    )
+    if not tg_cfg.enabled:
+        return None
 
-    def on_pause(active: bool) -> None:
-        if telemetry is not None:
-            if active:
-                state["prev"] = telemetry.stage
-                telemetry.set_stage("thermal_pause")
-            else:
-                telemetry.set_stage(state["prev"] or "idle")
-        if not active:
-            _write_thermal_state({"paused": False})
+    class _PolicyShim:
+        step_extra_cooldown_ms_per_c = 0.0
+        step_extra_cooldown_soft_c = 0.0
 
-    def on_pause_tick(info: dict) -> None:
-        _write_thermal_state({"paused": True, **info})
+    guard = ThermalGuard(
+        tg_cfg,
+        Path(log_dir or "."),
+        log,
+        reader=_reader,
+        require_sensor=_reader is None,
+    )
+    guard.policy = _PolicyShim()
+    guard.policy.pause_c = tg_cfg.pause_temperature_c
+    guard.policy.resume_c = tg_cfg.resume_temperature_c
+    guard.policy.emergency_stop_c = tg_cfg.hard_stop_temperature_c
 
-    def sleep_bump(s: float) -> None:
-        (_sleep or time.sleep)(s)
-        if telemetry is not None:
-            telemetry.set_stage("thermal_pause", bump_progress=True)  # not a stall
+    _orig_gate = guard.gate
 
-    w = GpuSafetyWatcher(policy, log=log, on_pause_state=on_pause, on_pause_tick=on_pause_tick,
-                         events_path=events_path, _sleep=sleep_bump, _reader=_reader)
-    log("gpu safety: pause>=%.0fC resume<=%.0fC emergency_stop>=%.0fC max_pause=%.0fs "
-        "resume_stable=%.0fs step_extra>=%.0fC @%dms/C "
-        "(configs/gpu_safety.yaml; execution pacing only)"
-        % (policy.pause_c, policy.resume_c, policy.emergency_stop_c, policy.max_pause_s,
-           policy.resume_stable_s, policy.step_extra_cooldown_soft_c,
-           policy.step_extra_cooldown_ms_per_c))
-    if events_path is not None:
-        log("gpu safety: thermal log -> %s" % events_path)
-    return w
+    def gate_with_stop():
+        if stop_path is not None and Path(stop_path).is_file():
+            raise SystemExit(85)
+        _orig_gate()
+        if telemetry is not None and guard.stats().get("latched"):
+            telemetry.set_stage("thermal_pause")
+
+    guard.gate = gate_with_stop  # type: ignore[method-assign]
+    guard.check = gate_with_stop  # type: ignore[method-assign]
+    if _reader is None:
+        guard.start(run_preflight=True)
+    else:
+        guard._preflight = {"simulated": True, "backend": guard.backend}
+    return guard
 
 
 def _val_loss_from_probs(probs: np.ndarray, targets: np.ndarray, tile: int,
@@ -987,7 +1009,9 @@ def _compute_pos_weight(rows) -> float:
             n = int((mask > 0).sum())
             tn += mask.size - n
         else:
-            tn += int((r.width or 0) * (r.height or 0)) - n
+            w = int(r.width) if r.width not in (None, "") else 0
+            h = int(r.height) if r.height not in (None, "") else 0
+            tn += w * h - n
         tp += n
     if tp == 0:
         return 0.0
@@ -1053,7 +1077,9 @@ def dataset_report(rows, split_map, split_data: dict) -> dict:
             n = int((mask > 0).sum())
             tn += mask.size - n
         else:
-            tn += int((r.width or 0) * (r.height or 0)) - n
+            w = int(r.width) if r.width not in (None, "") else 0
+            h = int(r.height) if r.height not in (None, "") else 0
+            tn += w * h - n
         tp += n
     report["oil_positive_fraction"] = round(tp / max(tp + tn, 1), 6) if (tp + tn) else 0.0
     report["train_positive_pixels"] = tp
@@ -1257,8 +1283,10 @@ class Experiment:
         return self._ckpt("checkpoint_last.pt").exists()
 
     def write_hashes(self):
-        mh = sha256_file(MANIFEST_CSV) if MANIFEST_CSV.exists() else "missing"
-        sh = sha256_file(SPLIT_JSON) if SPLIT_JSON.exists() else "missing"
+        mp = Path((self.cfg or {}).get("manifest") or MANIFEST_CSV)
+        sp = Path((self.cfg or {}).get("split_file") or SPLIT_JSON)
+        mh = sha256_file(mp) if mp.exists() else "missing"
+        sh = sha256_file(sp) if sp.exists() else "missing"
         self.path("dataset_manifest_hash.txt").write_text(mh + "\n", encoding="utf-8")
         self.path("split_hash.txt").write_text(sh + "\n", encoding="utf-8")
 
@@ -1334,6 +1362,14 @@ class Experiment:
             if getattr(self, "campaign_dataset", None) is not None:
                 from ml.training.campaign_rng import capture_dataset_rng
                 payload["dataset_rng_v1"] = capture_dataset_rng(self.campaign_dataset)
+        rh = getattr(self, "_research_hooks", None)
+        if rh is not None:
+            payload["research_train_v1"] = rh.checkpoint_extra()
+        if self.path("dataset_manifest_hash.txt").exists():
+            payload["manifest_sha256"] = self.path("dataset_manifest_hash.txt").read_text().strip()
+        if self.path("split_hash.txt").exists():
+            payload["split_sha256"] = self.path("split_hash.txt").read_text().strip()
+        payload["preprocessing_hash"] = (self.cfg or {}).get("preprocessing_hash")
         return payload
 
     def save_checkpoint(self, epoch: int, model, opt, sched, scaler, history,
@@ -1574,18 +1610,47 @@ def train_experiment(args, rows, split_map, split_data) -> Path:
         state = "empty"
 
     def fresh_cfg():
-        pos_weight = _compute_pos_weight(train_rows) if args.pos_weight < 0.0 \
-            else args.pos_weight
+        pos_weight_requested = float(args.pos_weight)
+        if pos_weight_requested < 0.0:
+            pos_weight = _compute_pos_weight(train_rows)
+            pos_weight_source = "auto_train_manifest_pixels"
+        else:
+            pos_weight = float(pos_weight_requested)
+            pos_weight_source = "cli_explicit"
         if 0.0 < args.max_pos_weight < pos_weight:
             pos_weight = args.max_pos_weight
+            pos_weight_source += "_capped_max_pos_weight"
         return {
             "experiment_id": args.experiment,
-            "dataset": "REAL_S1_V1", "stage": "tiny" if args.tiny else "train",
-            "manifest": str(MANIFEST_CSV), "split_file": str(SPLIT_JSON),
+            "dataset": getattr(args, "_dataset_version", "REAL_S1_V1"),
+            "stage": (
+                "diagnostic_smoke"
+                if getattr(args, "diagnostic_smoke", False)
+                else ("tiny" if args.tiny else "train")
+            ),
+            "official_research_run": not (
+                args.tiny
+                or getattr(args, "diagnostic_smoke", False)
+                or args.diagnostic_one_batch
+                or args.diagnostic_train_then_eval
+                or args.diagnostic_npz_scan
+            ),
+            "manifest": str(getattr(args, "_manifest_csv", MANIFEST_CSV)),
+            "split_file": str(getattr(args, "_split_json", SPLIT_JSON)),
+            "manifest_sha256": sha256_file(getattr(args, "_manifest_csv", MANIFEST_CSV))
+            if getattr(args, "_manifest_csv", MANIFEST_CSV).exists()
+            else "",
+            "split_sha256": sha256_file(getattr(args, "_split_json", SPLIT_JSON))
+            if getattr(args, "_split_json", SPLIT_JSON).exists()
+            else "",
             "split_strategy": split_data.get("split_strategy"),
             "tile": args.tile, "channels": "VV_VH", "normalization": "clip(-50,10)",
-            "loss": "BCE+Dice", "optimizer": "AdamW", "lr": args.lr,
-            "weight_decay": 1e-4,
+            "loss": "BCE+Dice",
+            "optimizer": getattr(args, "optimizer", "adamw") or "adamw",
+            "optimizer_param_groups": getattr(args, "optimizer_param_groups", "legacy")
+            or "legacy",
+            "lr": args.lr,
+            "weight_decay": float(getattr(args, "weight_decay", 1e-4) or 1e-4),
             "model": {"name": "unet", "in_channels": 2, "base_features": args.base_features},
             "epochs": args.epochs, "seed": args.seed,
             # LR schedule is sized to "epochs"; the run may end earlier (pilot runs).
@@ -1593,7 +1658,10 @@ def train_experiment(args, rows, split_map, split_data) -> Path:
             "batch_size": args.batch_size, "grad_accumulation": args.accum,
             "amp": bool(args.amp and dev["device"] == "cuda"),
             "crops_per_image": args.crops, "augment_train": True,
-            "positive_fraction": args.positive_fraction, "pos_weight": pos_weight,
+            "positive_fraction": args.positive_fraction,
+            "pos_weight": pos_weight,
+            "pos_weight_requested": pos_weight_requested,
+            "pos_weight_source": pos_weight_source,
             "brightness_db": args.brightness_db if args.brightness_db is not None else 0.0,
             "train_images": len(train_rows),
             "val_scenes": len(val_rows),
@@ -1619,9 +1687,20 @@ def train_experiment(args, rows, split_map, split_data) -> Path:
                  "sampling_tables": args.sampling_tables,
                  "table_sha256": sha256_file(Path(args.sampling_tables)),
                  "blob_counts": sampling_tables["blob_counts"]}} if sampling_tables else {}),
-            "gpu_safety": (load_policy(pause_c=args.thermal_pause_c, resume_c=args.thermal_resume_c,
-                                       emergency_stop_c=args.thermal_emergency_c).as_dict()
-                           if dev["device"] == "cuda" else None),
+            "gpu_safety": (
+                (
+                    lambda: {
+                        **load_policy(
+                            pause_c=args.thermal_pause_c,
+                            resume_c=args.thermal_resume_c,
+                            emergency_stop_c=args.thermal_emergency_c,
+                        ).as_dict(),
+                        "thermal_guard": getattr(args, "_thermal_guard_resolved", None),
+                    }
+                )()
+                if dev["device"] == "cuda"
+                else None
+            ),
             "pacing": {"train_cooldown_ms": args.train_cooldown_ms,
                        "eval_cooldown_ms": args.eval_cooldown_ms,
                        "eval_chunk_size": args.eval_chunk_size,
@@ -1629,6 +1708,14 @@ def train_experiment(args, rows, split_map, split_data) -> Path:
             "git_dirty_at_create": git_dirty(),
             **({"retrain_v2": {"scene_norm": args.scene_norm}} if getattr(args, "scene_norm", "") else {}),
         }
+        if getattr(args, "research_config", ""):
+            from ml.training.research.trainer_integration import (
+                load_research_yaml,
+                merge_research_yaml_into_cfg,
+            )
+
+            fresh = merge_research_yaml_into_cfg(fresh, load_research_yaml(Path(args.research_config)))
+        return fresh
 
     if getattr(args, "require_resume", False) and args.resume:
         ck = exp.path("checkpoints/checkpoint_last.pt")
@@ -1749,8 +1836,13 @@ def train_experiment(args, rows, split_map, split_data) -> Path:
         )
 
     torch.manual_seed(args.seed)
-    model = build_model("unet", in_channels=2, num_classes=1,
-                        base_features=exp.cfg["model"]["base_features"]).to(dev["device"])
+    from ml.training.research.trainer_integration import (
+        ResearchTrainHooks,
+        build_model_for_experiment_config,
+    )
+
+    model = build_model_for_experiment_config(exp.cfg).to(dev["device"])
+    research_hooks = None
     # measure_max_batch() runs forward/loss/backward + optimizer.step() on the
     # model it is given, which MUTATES weights. Snapshot now so the production
     # model starts training from identical initial weights after the probe.
@@ -1759,7 +1851,25 @@ def train_experiment(args, rows, split_map, split_data) -> Path:
     pos_weight = exp.cfg["pos_weight"]
     loss_fn = BCEWithDiceLoss(pos_weight=pos_weight,
                               dice_mode=exp.cfg.get("dice_mode", "per_sample")).to(dev["device"])
-    opt = torch.optim.AdamW(model.parameters(), lr=exp.cfg["lr"], weight_decay=1e-4)
+    research_hooks = None
+    rtc_variant = str((exp.cfg.get("research") or {}).get("variant_id", "B0")).upper()
+    if rtc_variant != "B0" or (exp.cfg.get("model") or {}).get("name") == "research_unet":
+        mhash = exp.path("dataset_manifest_hash.txt").read_text().strip() if exp.path(
+            "dataset_manifest_hash.txt").exists() else ""
+        research_hooks = ResearchTrainHooks(
+            exp.cfg, loss_fn, torch.device(dev["device"]), dataset_hash=mhash)
+        exp._research_hooks = research_hooks
+    from ml.training.research.optim_factory import build_optimizer
+
+    opt_name = str(exp.cfg.get("optimizer", "AdamW"))
+    pg_mode = str(exp.cfg.get("optimizer_param_groups", "legacy"))
+    opt = build_optimizer(
+        model,
+        opt_name,
+        lr=float(exp.cfg["lr"]),
+        weight_decay=float(exp.cfg.get("weight_decay", 1e-4)),
+        param_group_mode=pg_mode,
+    )
     use_amp = bool(exp.cfg.get("amp", False))
     scaler = GradScaler("cuda", enabled=use_amp)
     epochs_total = int(exp.cfg["epochs"])
@@ -1887,6 +1997,63 @@ def train_experiment(args, rows, split_map, split_data) -> Path:
         return _run_npz_scan_diagnostic(
             train_rows, val_rows, split_map, cache_dir=None, args=args)
 
+    scene_norm_ref = None
+    scene_norm_cache = None
+    if getattr(args, "scene_norm", "") == "median":
+        global _SCENE_NORM_REF, _SCENE_NORM_CACHE
+        cache_arg = str(getattr(args, "scene_norm_cache", "") or "").strip()
+        if cache_arg:
+            from ml.data.real.scene_norm import load_median_cache
+            scene_norm_cache = load_median_cache(cache_arg)
+            _SCENE_NORM_CACHE = scene_norm_cache
+            exp.log("scene-norm median cache loaded: %d scenes from %s"
+                    % (len(scene_norm_cache), cache_arg))
+        ref_path = exp.path("scene_norm_ref.json")
+        if ref_path.exists():
+            saved = json.loads(ref_path.read_text(encoding="utf-8"))
+            scene_norm_ref = (float(saved["ref_ch0"]), float(saved["ref_ch1"]))
+        else:
+            from ml.data.real.scene_norm import train_reference_medians
+
+            if (
+                scene_norm_cache is not None
+                and all(row.sample_id in scene_norm_cache for row in train_rows)
+            ):
+                # Strictly TRAIN rows only.
+                scene_norm_ref = (
+                    float(np.median([float(scene_norm_cache[r.sample_id]["scene_median_ch0"]) for r in train_rows])),
+                    float(np.median([float(scene_norm_cache[r.sample_id]["scene_median_ch1"]) for r in train_rows])),
+                )
+            else:
+                def _raw_train_images():
+                    for row in train_rows:
+                        img, _mask = _load_raw_pair(row)
+                        if img is None:
+                            raise SystemExit("scene-norm reference failed to load %s" % row.sample_id)
+                        yield img
+
+                # Reference is the median of TRAIN scene medians only.
+                scene_norm_ref = train_reference_medians(_raw_train_images())
+            ref_path.write_text(json.dumps({
+                "scene_norm": "median",
+                "ref_ch0": scene_norm_ref[0],
+                "ref_ch1": scene_norm_ref[1],
+                "n_train_scenes": len(train_rows),
+                "valid_rule": "not (ch0 == 0 and ch1 == 0)",
+                "source_split": "TRAIN",
+                "cache_used": cache_arg or None,
+            }, indent=1), encoding="utf-8")
+        _SCENE_NORM_REF = scene_norm_ref
+        exp.cfg["scene_norm"] = {
+            "mode": "median",
+            "ref_ch0": scene_norm_ref[0],
+            "ref_ch1": scene_norm_ref[1],
+            "ref_path": str(ref_path),
+            "cache_path": cache_arg or None,
+        }
+        exp.write_config()
+        exp.log("scene-norm median ref_ch0=%.6f ref_ch1=%.6f" % scene_norm_ref)
+
     ds = RealS1Dataset(train_rows, ["TRAIN"], split_map=split_map, augment=True,
                        crops_per_image=exp.cfg["crops_per_image"],
                        positive_fraction=float(exp.cfg["positive_fraction"]),
@@ -1896,7 +2063,10 @@ def train_experiment(args, rows, split_map, split_data) -> Path:
                        hard_negative_origins=hn_origins,
                        brightness_db=float(exp.cfg.get("brightness_db", 0.0)),
                        worker_seed_fix=bool(getattr(args, "worker_seed_fix", False)),
-                       sampling_tables=sampling_tables)
+                       sampling_tables=sampling_tables,
+                       scene_norm=getattr(args, "scene_norm", "") or "",
+                       scene_norm_ref=scene_norm_ref,
+                       scene_norm_cache=scene_norm_cache)
     if getattr(args, "worker_seed_fix", False):
         exp.cfg.setdefault("retrain_v2", {})["worker_seed_fix"] = True
         exp.write_config()
@@ -1910,8 +2080,15 @@ def train_experiment(args, rows, split_map, split_data) -> Path:
         if wi is not None and hasattr(wi.dataset, "_refresh_worker_crop_rng"):
             wi.dataset._refresh_worker_crop_rng()
 
+    from ml.data.real.dataset import SceneGroupedSampler
     from ml.data.real.retrain_sampling import SceneSampler
-    sampler = SceneSampler(ds, sampling_tables, args.seed) if sampling_tables else None
+    if sampling_tables:
+        sampler = SceneSampler(ds, sampling_tables, args.seed)
+    elif getattr(args, "group_crops_by_scene", False):
+        sampler = SceneGroupedSampler(ds, seed=args.seed)
+        exp.log("opt-in group_crops_by_scene enabled (load each scene once per epoch)")
+    else:
+        sampler = None
     loader = torch.utils.data.DataLoader(
         ds, batch_size=per_step, shuffle=sampler is None, sampler=sampler, num_workers=args.workers,
         worker_init_fn=_worker_init_crop_rng if ds.worker_seed_fix and args.workers > 0 else None)
@@ -1970,9 +2147,37 @@ def train_experiment(args, rows, split_map, split_data) -> Path:
                    "cooldown_s": float(args.eval_cooldown_ms) / 1000.0}
     global_step = 0
     train_cooldown_s = max(0.0, float(args.train_cooldown_ms) / 1000.0)
-    safety = make_safety_watcher(args, telemetry if args.telemetry else None, exp.log,
-                                 dev["device"], log_dir=exp.log_dir)
+    from ml.training.thermal_guard import merge_thermal_guard_config
+    from dataclasses import asdict as _asdict
+
+    args._thermal_guard_resolved = _asdict(
+        merge_thermal_guard_config(
+            getattr(args, "_thermal_guard_yaml", None),
+            pause_c=args.thermal_pause_c,
+            resume_c=args.thermal_resume_c,
+            emergency_c=args.thermal_emergency_c,
+        )
+    )
+    safety = make_safety_watcher(
+        args,
+        telemetry if args.telemetry else None,
+        exp.log,
+        dev["device"],
+        log_dir=exp.log_dir,
+        stop_path=exp.path("STOP"),
+    )
     thermal = safety.check if safety is not None else None
+    _thermal_ckpt_state = {"save": None}
+
+    if safety is not None and hasattr(safety, "set_pause_checkpoint"):
+
+        def _thermal_save_checkpoint():
+            save_fn = _thermal_ckpt_state.get("save")
+            if save_fn is not None:
+                save_fn()
+
+        safety.set_pause_checkpoint(_thermal_save_checkpoint)
+        safety.set_abort_checkpoint(_thermal_save_checkpoint)
     if safety is not None:
         import atexit
         atexit.register(safety.close)
@@ -1983,6 +2188,8 @@ def train_experiment(args, rows, split_map, split_data) -> Path:
                safety.policy.resume_c if safety else "off"))
 
     def pace() -> None:
+        if exp.path("STOP").exists():
+            raise SystemExit(85)
         sleep_s = train_cooldown_s
         if safety is not None and safety.policy.step_extra_cooldown_ms_per_c > 0:
             t = safety.temp
@@ -2009,6 +2216,8 @@ def train_experiment(args, rows, split_map, split_data) -> Path:
     t0 = time.time()
     for epoch in range(start_epoch, last_epoch + 1):
         ds.set_epoch(epoch)
+        if sampler is not None and hasattr(sampler, "set_epoch"):
+            sampler.set_epoch(epoch)
         if heartbeat:
             heartbeat.update(phase="train", epoch=epoch, scenes_done=0)
         # resumed mid-epoch: training already ran, only validation is pending
@@ -2031,9 +2240,28 @@ def train_experiment(args, rows, split_map, split_data) -> Path:
             scaler.update()
             opt.zero_grad(set_to_none=True)
 
+        _thermal_ckpt_state["save"] = lambda: exp.save_checkpoint(
+            epoch,
+            model,
+            opt,
+            sched,
+            scaler,
+            history,
+            best_dice,
+            best_epoch,
+            is_best=False,
+            include_rng=getattr(args, "campaign_rng_checkpoint", False),
+        )
+        if safety is not None and hasattr(safety, "set_training_context"):
+            safety.set_training_context(epoch=epoch, global_step=global_step)
+
         for img, mask, _meta in (() if skip_train else loader):
-            if heartbeat and exp.path("STOP").exists():
+            if exp.path("STOP").exists():
                 raise SystemExit(85)
+            if thermal is not None:
+                thermal()
+            if safety is not None and hasattr(safety, "set_training_context"):
+                safety.set_training_context(epoch=epoch, global_step=global_step)
             if telemetry is not None:
                 telemetry.set_stage("data_load", epoch=epoch, global_step=global_step,
                                     batch=micro)
@@ -2047,11 +2275,18 @@ def train_experiment(args, rows, split_map, split_data) -> Path:
                     if telemetry is not None:
                         telemetry.set_stage("forward", epoch=epoch,
                                             global_step=global_step, batch=micro)
-                    logits = model(img)
-                    if telemetry is not None:
-                        telemetry.set_stage("loss", epoch=epoch,
-                                            global_step=global_step, batch=micro)
-                    loss = loss_fn(logits, mask) / accum
+                    if research_hooks is not None and research_hooks.uses_multitask:
+                        loss, logits = research_hooks.training_forward_loss(
+                            model, img, mask, _meta, accum)
+                    else:
+                        if isinstance(model, ModularResearchUNet):
+                            logits = model(img, return_contract=False)
+                        else:
+                            logits = model(img)
+                        if telemetry is not None:
+                            telemetry.set_stage("loss", epoch=epoch,
+                                                global_step=global_step, batch=micro)
+                        loss = loss_fn(logits, mask) / accum
                 if telemetry is not None:
                     telemetry.set_stage("backward", epoch=epoch,
                                         global_step=global_step, batch=micro)
@@ -2100,6 +2335,8 @@ def train_experiment(args, rows, split_map, split_data) -> Path:
             if micro % accum == 0:
                 step_opt()
                 global_step += 1
+                if research_hooks is not None:
+                    research_hooks.after_optimizer_step(model, global_step)
                 micro = 0
                 if telemetry is not None:
                     telemetry.set_stage("optimizer_step", epoch=epoch,
@@ -2154,6 +2391,9 @@ def train_experiment(args, rows, split_map, split_data) -> Path:
             exp.path("logs").mkdir(parents=True, exist_ok=True)
             exp.path("logs", "sampling_epoch_%02d.json" % epoch).write_text(
                 json.dumps(sampling, indent=1), encoding="utf-8")
+            if epoch == 1 and getattr(ds, "scene_norm_audit", None):
+                exp.path("logs", "scene_norm_epoch_01.json").write_text(
+                    json.dumps(ds.scene_norm_audit, indent=1), encoding="utf-8")
             exp.save_preeval(
                 epoch, model, opt, sched, scaler, history, best_dice, best_epoch,
                 include_rng=bool(getattr(args, "campaign_rng_checkpoint", False)),
@@ -2884,6 +3124,10 @@ def parse_args(argv=None):
                     help="opt-in run root (e.g. experiments/runs); default experiments/real_s1")
     ap.add_argument("--tiny", action="store_true",
                     help="tiny overfit gate: 16 scenes / 25 epochs / 256 crops")
+    ap.add_argument("--diagnostic-smoke", action="store_true",
+                    help="NON-RESEARCH smoke: skips full TRAIN/VAL inventory preflight; "
+                         "requires --experiments-root containing 'diagnostic'; "
+                         "never use for official model-selection runs")
     ap.add_argument("--diagnostic-one-batch", action="store_true",
                     help="bounded single-batch stall diagnostic: build the exact "
                          "training objects, load ONE batch, one forward/loss/"
@@ -2912,6 +3156,20 @@ def parse_args(argv=None):
                     help="force-start (refuses if a checkpoint exists)")
     ap.add_argument("--epochs", type=int, default=0, help="0=default (25 tiny / 30 train)")
     ap.add_argument("--lr", type=float, default=1e-3)
+    ap.add_argument(
+        "--optimizer",
+        type=str,
+        default="adamw",
+        help="adamw|sgd|sgd_nesterov|lion|radam (B0: adamw legacy only)",
+    )
+    ap.add_argument(
+        "--optimizer-param-groups",
+        type=str,
+        default="legacy",
+        choices=("legacy", "no_decay_on_norm"),
+        help="legacy = historical single-group AdamW; research grouping otherwise",
+    )
+    ap.add_argument("--weight-decay", type=float, default=1e-4)
     ap.add_argument("--batch-size", type=int, default=16, help="requested effective batch")
     ap.add_argument("--accum", type=int, default=0,
                     help="gradient accumulation steps (0 = auto from measured batch)")
@@ -3009,7 +3267,11 @@ def parse_args(argv=None):
     ap.add_argument("--val-full-on-best", action="store_true",
                     help="v2 option C: one full-split VAL pass on checkpoint_best at end")
     ap.add_argument("--scene-norm", choices=["", "median"], default="",
-                    help="v2 R2: per-scene median norm (recorded in config; train wiring pending)")
+                    help="opt-in per-scene median norm; empty keeps the historical clip-only path")
+    ap.add_argument("--scene-norm-cache", default="",
+                    help="opt-in JSON cache of per-scene (med0, med1, invalid_fraction)")
+    ap.add_argument("--group-crops-by-scene", action="store_true",
+                    help="opt-in: group all crops of each scene consecutively so NPZ loads once/epoch")
     ap.add_argument("--campaign-v2", action="store_true", help="opt-in lock, STOP/DONE and heartbeat")
     ap.add_argument("--campaign-rng-checkpoint", action="store_true",
                     help="campaign: save/restore Python/NumPy/Torch RNG in checkpoints")
@@ -3017,6 +3279,16 @@ def parse_args(argv=None):
                     help="campaign: exit on OOM instead of skipping microbatches")
     from ml.data.real.retrain_sampling import add_sampling_flags
     add_sampling_flags(ap)
+    ap.add_argument(
+        "--research-config",
+        default="",
+        help="YAML research experiment spec (model variant M1/M2/…; does not replace --experiment)",
+    )
+    ap.add_argument(
+        "--dry-run-research",
+        action="store_true",
+        help="resolve research config + dataset hashes; print plan and exit (no training)",
+    )
     return ap.parse_args(argv)
 
 
@@ -3031,28 +3303,147 @@ def main() -> int:
         raise SystemExit("--watchdog-timeout-s requires --telemetry "
                          "(the watchdog runs in the telemetry monitor thread)")
 
-    if not MANIFEST_CSV.exists():
-        raise SystemExit("missing %s - run build_real_s1_manifest.py first" % MANIFEST_CSV)
-    if not SPLIT_JSON.exists():
-        raise SystemExit("missing %s - run split_real_s1.py first" % SPLIT_JSON)
+    repo_root = Path(__file__).resolve().parents[1]
+    if getattr(args, "research_config", ""):
+        from ml.training.research.trainer_integration import resolve_research_dataset_paths
+
+        try:
+            mcsv, sjson, dver, inv, _gates = resolve_research_dataset_paths(
+                Path(args.research_config), repo_root
+            )
+        except ValueError as exc:
+            raise SystemExit("research dataset gate: %s" % exc) from exc
+        args._manifest_csv = mcsv
+        args._split_json = sjson
+        args._dataset_version = dver
+        args._b0_inventory = inv
+    else:
+        args._manifest_csv = MANIFEST_CSV
+        args._split_json = SPLIT_JSON
+        args._dataset_version = "REAL_S1_V1"
+        args._b0_inventory = None
+
+    if not args._manifest_csv.exists():
+        raise SystemExit("missing manifest %s" % args._manifest_csv)
+    if not args._split_json.exists():
+        raise SystemExit("missing split %s" % args._split_json)
     if args.epochs == 0:
         args.epochs = 25 if args.tiny else 30
+    if args.dry_run_research and not args.research_config:
+        raise SystemExit("--dry-run-research requires --research-config")
 
-    rows = available_rows(MANIFEST_CSV)
-    split_data = json.loads(SPLIT_JSON.read_text(encoding="utf-8"))
+    rows = available_rows(args._manifest_csv, split_json=args._split_json, strict=True)
+    split_data = json.loads(args._split_json.read_text(encoding="utf-8"))
     split_map = {}
     for split_name, sample_ids in split_data["splits"].items():
         for sid in sample_ids:
             split_map[sid] = split_name.upper()
 
     if not rows:
-        raise SystemExit("no downloaded rows in %s - run fetch_real_s1.py first" % MANIFEST_CSV)
+        raise SystemExit("no downloaded rows in %s" % args._manifest_csv)
+
+    if args.dry_run_research:
+        from ml.training.research.trainer_integration import (
+            dry_run_report,
+            load_research_yaml,
+            merge_research_yaml_into_cfg,
+        )
+
+        yaml_doc = load_research_yaml(Path(args.research_config))
+        train_n = sum(1 for r in rows if split_map.get(r.sample_id) == "TRAIN")
+        val_n = sum(1 for r in rows if split_map.get(r.sample_id) == "VAL")
+        stub = {
+            "experiment_id": args.experiment,
+            "model": {"name": "unet", "in_channels": 2, "base_features": args.base_features},
+            "optimizer": args.optimizer,
+            "optimizer_param_groups": args.optimizer_param_groups,
+            "lr": args.lr,
+            "weight_decay": args.weight_decay,
+            "batch_size": args.batch_size,
+            "grad_accumulation": args.accum or 1,
+        }
+        merged = merge_research_yaml_into_cfg(stub, yaml_doc)
+        mhash = sha256_file(args._manifest_csv)
+        shash = sha256_file(args._split_json)
+        print(dry_run_report(args, merged, mhash, shash, train_n, val_n))
+        return 0
+
+    diag_smoke = bool(getattr(args, "diagnostic_smoke", False))
+    diag_only = diag_smoke or args.diagnostic_one_batch or args.diagnostic_train_then_eval or args.diagnostic_npz_scan
+    if diag_smoke:
+        root_s = str(getattr(args, "experiments_root", "") or "")
+        if "diagnostic" not in root_s.replace("\\", "/").lower():
+            raise SystemExit(
+                "--diagnostic-smoke requires --experiments-root under an experiments/diagnostic "
+                "path (got %r)" % root_s
+            )
+    if not args.tiny and not diag_only:
+        from ml.data.real.training_preflight import check_research_training_inventory
+
+        inv = getattr(args, "_b0_inventory", None) or {}
+        exp_open = None
+        exp_splits = None
+        if inv:
+            exp_open = int(inv.get("train_n", 0) + inv.get("val_n", 0) + inv.get("test_n", 0))
+            exp_splits = {
+                "TRAIN": int(inv["train_n"]),
+                "VAL": int(inv["val_n"]),
+                "TEST": int(inv["test_n"]),
+            }
+        pf = check_research_training_inventory(
+            args._manifest_csv,
+            args._split_json,
+            rows=rows,
+            split_map=split_map,
+            expected_open_set=exp_open,
+            expected_split_totals=exp_splits,
+            check_class_splits=inv is None,
+        )
+        print(
+            "REAL_S1 training preflight OK: open_set=%d TRAIN=%d VAL=%d"
+            % (
+                pf["open_set_n"],
+                pf["train_val"]["TRAIN"]["n"],
+                pf["train_val"]["VAL"]["n"],
+            ),
+            flush=True,
+        )
+
+    if getattr(args, "research_config", ""):
+        from ml.training.research.trainer_integration import load_research_yaml
+
+        args._thermal_guard_yaml = load_research_yaml(Path(args.research_config)).get(
+            "thermal_guard"
+        )
+    else:
+        args._thermal_guard_yaml = None
 
     try:
         load_policy(pause_c=args.thermal_pause_c, resume_c=args.thermal_resume_c,
-                    emergency_stop_c=args.thermal_emergency_c)  # refuse looser limits early
+                    emergency_stop_c=args.thermal_emergency_c)  # pacing extras; may be legacy
     except ValueError as exc:
         raise SystemExit("gpu safety: %s" % exc)
+
+    from ml.training.thermal_guard import (
+        THERMAL_GUARD_ABORT_EXIT,
+        THERMAL_GUARD_SENSOR_EXIT,
+        ThermalAbort,
+        SensorAbort,
+        ThermalPreflightConflict,
+        merge_thermal_guard_config,
+        thermal_preflight,
+    )
+
+    _tg_preflight_cfg = merge_thermal_guard_config(
+        getattr(args, "_thermal_guard_yaml", None),
+        pause_c=args.thermal_pause_c,
+        resume_c=args.thermal_resume_c,
+        emergency_c=args.thermal_emergency_c,
+    )
+    if torch.cuda.is_available() and _tg_preflight_cfg.enabled:
+        pf = thermal_preflight(_tg_preflight_cfg)
+        if pf.get("conflict"):
+            raise SystemExit("thermal_guard preflight conflict: %s" % pf["conflict_reason"])
     campaign_lock = campaign_heartbeat = None
     if getattr(args, "experiments_root", ""):
         set_experiments_dir(Path(args.experiments_root))
@@ -3066,6 +3457,22 @@ def main() -> int:
         if args.campaign_v2 and os.environ.get("MARINEX_CONSTRUCT_ONLY") != "1":
             (EXPERIMENTS_DIR / args.experiment / "DONE").write_text(datetime.now(timezone.utc).isoformat())
         return 0
+    except ThermalAbort as exc:
+        msg = "THERMAL_GUARD ABORT (%s); exit %d" % (exc, THERMAL_GUARD_ABORT_EXIT)
+        print(msg, flush=True)
+        try:
+            with open(EXPERIMENTS_DIR / args.experiment / "logs" / "training.log", "a",
+                      encoding="utf-8") as fh:
+                fh.write(msg + "\n")
+        except Exception:  # noqa: BLE001
+            pass
+        return THERMAL_GUARD_ABORT_EXIT
+    except SensorAbort as exc:
+        msg = "THERMAL_GUARD SENSOR ABORT (%s); exit %d" % (exc, THERMAL_GUARD_SENSOR_EXIT)
+        print(msg, flush=True)
+        return THERMAL_GUARD_SENSOR_EXIT
+    except ThermalPreflightConflict as exc:
+        raise SystemExit("thermal_guard: %s" % exc) from exc
     except ThermalEmergency as exc:
         msg = "THERMAL EMERGENCY STOP (%s); exit %d -> supervisor cools down and resumes" \
               % (exc, THERMAL_EXIT_CODE)

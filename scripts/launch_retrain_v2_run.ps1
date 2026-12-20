@@ -6,7 +6,8 @@ param(
 
     [switch]$Foreground,
 
-    [switch]$NoOptionC,
+    [switch]$EnableEpochValSubset,
+    [switch]$NoOptionC,  # deprecated alias for not enabling subset (default is full VAL)
     [switch]$Resume,
     [switch]$PrintCommand
 
@@ -72,7 +73,11 @@ $trainArgs = @(
 
 )
 
-if (-not $NoOptionC) {
+# Official model selection uses all 386 VAL scenes (real_s1_full_val_v1).
+# Option C (120-scene epoch subset + full VAL on best only) is exploratory monitoring
+# only — never the default for research checkpoint selection (Stage C).
+$useSubset = $EnableEpochValSubset -and -not $NoOptionC
+if ($useSubset) {
 
     $trainArgs += @(
 

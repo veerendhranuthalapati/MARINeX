@@ -27,6 +27,27 @@ const api = axios.create({
   timeout: 30000,
 });
 
+// Kept only in memory: a production token is never bundled or persisted.
+let sessionToken: string | null = null;
+export const setApiSessionToken = (token: string | null) => { sessionToken = token; };
+export const verifyApiSessionToken = async (token: string) => {
+  await axios.get(`${API_BASE_URL}/incidents`, { headers: { Authorization: `Bearer ${token}` }, timeout: 30000 });
+};
+api.interceptors.request.use((config) => {
+  if (sessionToken) config.headers.set('Authorization', `Bearer ${sessionToken}`);
+  return config;
+});
+api.interceptors.response.use(undefined, (error) => {
+  if (error.response?.status === 401) {
+    const sent = error.config?.headers?.Authorization;
+    if (!sessionToken || sent === `Bearer ${sessionToken}`) {
+      setApiSessionToken(null);
+      window.dispatchEvent(new Event('marinex-auth-required'));
+    }
+  }
+  return Promise.reject(error);
+});
+
 // ---------------------------------------------------------------------------
 // Response mappers: convert backend (tested) contracts into the augmented
 // frontend shapes consumed by pages/components. Backend remains source of truth.
@@ -123,10 +144,10 @@ const mapCandidate = (c: BackendCandidate): VesselCandidate => ({
     behavior_score: c.factors?.behavior_score ?? 0,
   },
   metrics: {
-    closest_distance_km: c.metrics?.closest_distance_km ?? 0,
-    time_delta_minutes: c.metrics?.time_delta_minutes ?? 0,
+    closest_distance_km: c.metrics?.closest_distance_km ?? null,
+    time_delta_minutes: c.metrics?.time_delta_minutes ?? null,
     trajectory_intersects_origin: c.metrics?.trajectory_intersects_origin ?? false,
-    transit_speed_knots: c.metrics?.transit_speed_knots ?? 0,
+    transit_speed_knots: c.metrics?.transit_speed_knots ?? null,
     speed_anomaly_detected: c.metrics?.speed_anomaly_detected ?? false,
   },
   evidence: c.evidence ?? [],
@@ -307,6 +328,42 @@ export const MarineXApi = {
     return res.data.map(mapCandidate);
   },
 
+  getLatestAttributionV2: async (slickId: string): Promise<any | null> => {
+    try {
+      return (await api.get(`/attribution/v2/${slickId}/latest`)).data;
+    } catch (error) {
+      if (axios.isAxiosError(error) && error.response?.status === 404) return null;
+      throw error;
+    }
+  },
+
+  runAttributionV2: async (
+    slickId: string,
+    opts?: {
+      age_hours?: number[];
+      drift_buffer_km?: number;
+      allow_demo_env_fallback?: boolean;
+      allow_unverified_upstream?: boolean;
+    }
+  ): Promise<any> => {
+    const res = await api.post(`/attribution/v2/${slickId}/run`, opts ?? {});
+    return res.data;
+  },
+
+  getAisCoverage: async (bbox: number[], startIso: string, endIso: string): Promise<any> => {
+    const res = await api.get('/ais/coverage', {
+      params: {
+        min_lon: bbox[0],
+        min_lat: bbox[1],
+        max_lon: bbox[2],
+        max_lat: bbox[3],
+        start_time: startIso,
+        end_time: endIso,
+      },
+    });
+    return res.data;
+  },
+
   // Investigations
   getInvestigations: async (): Promise<Investigation[]> => {
     const res = await api.get('/investigations');
@@ -416,7 +473,7 @@ export const MarineXApi = {
   getIncidentDetail: async (incidentId: string): Promise<any> => (await api.get(`/incidents/${incidentId}`)).data,
 
   // NASA Earthdata / ASF
-  getEarthdataSources: async (): Promise<any> => (await api.get('/earthdata/sources')).data,
+  getEarthdataSources: async (probe = false): Promise<any> => (await api.get('/earthdata/sources', { params: { probe }, timeout: probe ? 90000 : 30000 })).data,
   getEarthdataAuthStatus: async (): Promise<any> => (await api.get('/earthdata/auth/status')).data,
   getResearchLinks: async (): Promise<any> => (await api.get('/earthdata/research/links')).data,
   asfSearch: async (params: {
@@ -432,7 +489,7 @@ export const MarineXApi = {
         bbox: { west: params.west, south: params.south, east: params.east, north: params.north },
         start: params.start,
         end: params.end,
-      })
+      }, { timeout: 90000 })
     ).data,
   asfVertexUrl: async (params: {
     west: number;

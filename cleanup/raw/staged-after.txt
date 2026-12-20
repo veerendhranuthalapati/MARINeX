@@ -1,0 +1,2 @@
+D	docs/PROJECT_STATUS.md
+D	frontend/src/pages/ScenesPage.tsx

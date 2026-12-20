@@ -35,10 +35,13 @@ def ensure_layout() -> Path:
     root = data_root()
     for sub in (
         "raw/sentinel1",
+        "raw/locked_holdout",
         "raw/ais",
-        "processed/sentinel1",
+        "processed/sentinel1/cache",
+        "processed/sentinel1/work",
+        "processed/sentinel1/quarantine",
         "processed/ais/partitions",
-        "manifests",
+        "manifests/zenodo",
         "cache",
     ):
         (root / sub).mkdir(parents=True, exist_ok=True)

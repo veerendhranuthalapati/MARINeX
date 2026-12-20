@@ -92,3 +92,25 @@ marinex_data/
 artifacts/
 !artifacts/.gitkeep
 data/splits/*_real*.json.tmp
+
+# Local caches, coverage, temporary builds and environment overrides
+.mypy_cache/
+.ruff_cache/
+.ipynb_checkpoints/
+frontend/.vite/
+frontend/coverage/
+backend/coverage/
+.coverage.*
+coverage.xml
+lcov.info
+.env.*
+!.env.example
+!.env.*.example
+
+# Backup safety: keep secrets, model archives, datasets and checkpoints out of Git
+.env*
+!.env.example
+!.env.*.example
+*.npz
+data/
+experiments/**/checkpoints/

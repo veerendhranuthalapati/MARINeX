@@ -1,4 +1,5 @@
 import React, { useEffect, useState, useCallback } from 'react';
+import { Link } from 'react-router-dom';
 import {
   GitBranch,
   Play,
@@ -18,22 +19,22 @@ import { DemoCaseBar } from '../components/investigation/DemoCaseBar';
 import type { Incident } from '../types';
 
 const TYPE_COLORS: Record<string, { bg: string; border: string; text: string; icon: React.FC<any> }> = {
-  DETECTION: { bg: 'bg-cyan-950/40', border: 'border-cyan-800/60', text: 'text-cyan-400', icon: Camera },
-  SLICK: { bg: 'bg-rose-950/40', border: 'border-rose-800/60', text: 'text-rose-400', icon: AlertTriangle },
-  ENVIRONMENT: { bg: 'bg-emerald-950/40', border: 'border-emerald-800/60', text: 'text-emerald-400', icon: Wind },
-  DRIFT: { bg: 'bg-amber-950/40', border: 'border-amber-800/60', text: 'text-amber-400', icon: GitBranch },
-  AIS: { bg: 'bg-purple-950/40', border: 'border-purple-800/60', text: 'text-purple-400', icon: Ship },
-  CANDIDATE: { bg: 'bg-orange-950/40', border: 'border-orange-800/60', text: 'text-orange-400', icon: Anchor },
+  DETECTION: { bg: 'bg-mx-panel', border: 'border-mx-border', text: 'token-info', icon: Camera },
+  SLICK: { bg: 'bg-mx-panel', border: 'border-mx-border', text: 'token-warn', icon: AlertTriangle },
+  ENVIRONMENT: { bg: 'bg-mx-panel', border: 'border-mx-border', text: 'token-ok', icon: Wind },
+  DRIFT: { bg: 'bg-mx-panel', border: 'border-mx-border', text: 'token-warn', icon: GitBranch },
+  AIS: { bg: 'bg-mx-panel', border: 'border-mx-border', text: 'token-info', icon: Ship },
+  CANDIDATE: { bg: 'bg-mx-panel', border: 'border-mx-border', text: 'token-warn', icon: Anchor },
   REPORT: { bg: 'bg-mx-panel/60', border: 'border-mx-border/60', text: 'text-mx-secondary', icon: FileText },
 };
 
 const STATUS_COLORS: Record<string, string> = {
-  OBSERVED: 'bg-cyan-950/60 border-cyan-800/60 text-cyan-400',
-  ML_SEGMENTED: 'bg-emerald-950/60 border-emerald-800/60 text-emerald-400',
-  INFERRED: 'bg-amber-950/60 border-amber-800/60 text-amber-400',
-  SIMULATED: 'bg-purple-950/60 border-purple-800/60 text-purple-400',
-  TRACKED: 'bg-blue-950/60 border-blue-800/60 text-blue-400',
-  CANDIDATE: 'bg-orange-950/60 border-orange-800/60 text-orange-400',
+  OBSERVED: 'bg-mx-panel border-mx-border token-info',
+  ML_SEGMENTED: 'bg-mx-panel border-mx-border token-ok',
+  INFERRED: 'bg-mx-panel border-mx-border token-warn',
+  SIMULATED: 'bg-mx-panel border-mx-border token-info',
+  TRACKED: 'bg-mx-panel border-mx-border token-info',
+  CANDIDATE: 'bg-mx-panel border-mx-border token-warn',
   DEMO_DATA: 'bg-mx-elevated/60 border-mx-border/60 text-mx-secondary',
 };
 
@@ -72,6 +73,7 @@ export const EvidenceGraphPage: React.FC = () => {
   }, []);
 
   const loadIncidentsList = useCallback(async (keepSelection = true) => {
+    setError(null);
     try {
       const raw = await MarineXApi.getIncidents();
       const list = Array.isArray(raw) ? raw : (raw as any).incidents ?? [];
@@ -87,6 +89,7 @@ export const EvidenceGraphPage: React.FC = () => {
       });
     } catch (err: any) {
       setError(err?.message || 'Failed to load incidents');
+      setLoading(false);
     }
   }, []);
 
@@ -124,9 +127,21 @@ export const EvidenceGraphPage: React.FC = () => {
   }
 
   if (error) {
+    if (error === 'No incidents available') {
+      return (
+        <section className="workspace-empty-state">
+          <div className="workspace-empty-icon"><GitBranch size={22} /></div>
+          <p className="workspace-empty-kicker">EVIDENCE LEDGER</p>
+          <h1>No incidents to explore yet.</h1>
+          <p>Evidence records appear here when an incident is available. Open the case board to continue your investigation.</p>
+          <Link className="mx-btn-primary" to="/investigations">Open investigations <span aria-hidden="true">↗</span></Link>
+        </section>
+      );
+    }
     return (
-      <div className="p-8 rounded-xl border border-rose-800/60 bg-rose-950/20 text-xs font-mono text-rose-400">
+      <div role="alert" className="p-8 rounded-xl border border-mx-border bg-mx-panel text-xs font-mono token-bad space-y-3">
         {error}
+        <div><button type="button" className="mx-btn-ghost" onClick={() => { if (selectedIncidentId) void loadIncidentDetail(selectedIncidentId); else { setLoading(true); void loadIncidentsList(false); } }}>Try again</button></div>
       </div>
     );
   }
@@ -181,9 +196,10 @@ export const EvidenceGraphPage: React.FC = () => {
               Incident ledger
             </label>
             <select
+              aria-label="Incident ledger"
               value={selectedIncidentId}
               onChange={(e) => setSelectedIncidentId(e.target.value)}
-              className="w-full max-w-md px-3 py-2 rounded bg-mx-panel border border-mx-border text-xs font-mono text-mx-text focus:outline-none focus:border-cyan-400"
+              className="w-full max-w-md px-3 py-2 rounded bg-mx-panel border border-mx-border text-xs font-mono text-mx-text focus:outline-none focus:border-[var(--focus)]"
             >
               {incidents.map((inc) => (
                 <option key={inc.id} value={inc.id}>
@@ -259,19 +275,19 @@ export const EvidenceGraphPage: React.FC = () => {
         {demoResult && !demoResult.error && (
           <div className="flex items-center gap-3 text-xs font-mono">
             {demoResult.conclusion && (
-              <span className="px-2 py-0.5 rounded bg-emerald-950/60 border border-emerald-800/60 text-emerald-400 font-bold">
+              <span className="px-2 py-0.5 rounded bg-mx-panel border border-mx-border token-ok font-bold">
                 {demoResult.conclusion}
               </span>
             )}
             {demoResult.data_quality?.overall && (
-              <span className="px-2 py-0.5 rounded bg-cyan-950/60 border border-cyan-800/60 text-cyan-400 font-bold">
+              <span className="px-2 py-0.5 rounded bg-mx-panel border border-mx-border token-info font-bold">
                 Quality: {demoResult.data_quality.overall}
               </span>
             )}
           </div>
         )}
         {demoResult?.error && (
-          <span className="text-xs font-mono text-rose-400">{demoResult.error}</span>
+          <span className="text-xs font-mono token-bad">{demoResult.error}</span>
         )}
       </div>
 

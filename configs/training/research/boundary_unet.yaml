@@ -1,0 +1,15 @@
+schema: real_s1_research_experimental_v1
+status: experimental
+experiment_id_template: m5_boundary_unet_seed{seed}
+research_variant: M5
+model:
+  name: research_unet
+  variant_id: M5
+  modules:
+    boundary:
+      enabled: true
+training:
+  loss: BCEWithDiceLoss
+  lambda_boundary: 0.15
+  boundary_loss: boundary_bce
+  boundary_supervision: oil_masks_only

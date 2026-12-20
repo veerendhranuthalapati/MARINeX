@@ -26,7 +26,7 @@ type NavItem = {
 };
 
 const PRIMARY: NavItem[] = [
-  { to: '/', label: 'Overview', icon: LayoutDashboard, end: true },
+  { to: '/app', label: 'Overview', icon: LayoutDashboard, end: true },
   { to: '/investigations', label: 'Investigations', icon: FolderSearch },
   { to: '/detection', label: 'Detection', icon: ScanSearch },
   { to: '/satellite-discovery', label: 'Satellite Discovery', icon: Satellite },
@@ -48,10 +48,12 @@ function NavItemLink({
   item,
   collapsed,
   location,
+  onNavigate,
 }: {
   item: NavItem;
   collapsed: boolean;
   location: ReturnType<typeof useLocation>;
+  onNavigate?: () => void;
 }) {
   const isActive = item.end
     ? location.pathname === item.to
@@ -60,6 +62,7 @@ function NavItemLink({
   return (
     <NavLink
       to={item.to}
+      onClick={onNavigate}
       end={item.end}
       title={collapsed ? item.label : undefined}
       className={cn(
@@ -76,13 +79,14 @@ function NavItemLink({
   );
 }
 
-export const CommandSidebar: React.FC = () => {
+export const CommandSidebar: React.FC<{ onNavigate?: () => void }> = ({ onNavigate }) => {
   const { sidebarCollapsed, toggleSidebar } = useMarinexStore();
   const location = useLocation();
   const w = sidebarCollapsed ? 'w-[68px]' : 'w-[220px]';
   return (
-    <aside className={cn('shrink-0 h-full z-30 border-r border-mx-border bg-mx-surface flex flex-col', w)}>
-      <div className="h-16 flex items-center justify-end px-2 border-b border-mx-border">
+    <aside className={cn('workspace-sidebar shrink-0 h-full z-30 flex flex-col', w)}>
+      <div className="h-16 flex items-center justify-between px-3 border-b border-mx-border">
+        {!sidebarCollapsed && <span className="workspace-sidebar-title">WORKSPACE <span>01</span></span>}
         <button
           type="button"
           onClick={toggleSidebar}
@@ -95,7 +99,7 @@ export const CommandSidebar: React.FC = () => {
       <nav className="flex-1 overflow-y-auto py-4 px-2 space-y-6">
         <div className="space-y-1">
           {PRIMARY.map((item) => (
-            <NavItemLink key={item.to} item={item} collapsed={sidebarCollapsed} location={location} />
+            <NavItemLink key={item.to} item={item} collapsed={sidebarCollapsed} location={location} onNavigate={onNavigate} />
           ))}
         </div>
         <div>
@@ -106,7 +110,7 @@ export const CommandSidebar: React.FC = () => {
           )}
           <div className="space-y-1">
             {INTELLIGENCE.map((item) => (
-              <NavItemLink key={item.to} item={item} collapsed={sidebarCollapsed} location={location} />
+              <NavItemLink key={item.to} item={item} collapsed={sidebarCollapsed} location={location} onNavigate={onNavigate} />
             ))}
           </div>
         </div>
@@ -118,7 +122,7 @@ export const CommandSidebar: React.FC = () => {
           )}
           <div className="space-y-1">
             {EVIDENCE.map((item) => (
-              <NavItemLink key={item.to} item={item} collapsed={sidebarCollapsed} location={location} />
+              <NavItemLink key={item.to} item={item} collapsed={sidebarCollapsed} location={location} onNavigate={onNavigate} />
             ))}
           </div>
         </div>

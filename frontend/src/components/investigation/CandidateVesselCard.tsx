@@ -42,10 +42,10 @@ export const CandidateVesselCard: React.FC<CandidateVesselCardProps> = ({
       onClick={handleClick}
       className={`relative p-3.5 rounded-xl border transition-all cursor-pointer select-none ${
         isSelected
-          ? 'bg-[#0f1b2d] border-cyan-500/80 shadow-lg shadow-cyan-950/50 ring-1 ring-cyan-500/40'
+          ? 'bg-mx-selected border-mx-borderActive ring-1 ring-mx-borderActive'
           : isTopRanked
-          ? 'bg-[#0a121e] border-amber-500/40 hover:border-amber-500/80 hover:bg-[#0c1626]'
-          : 'bg-[#070d18] border-mx-border hover:border-mx-border hover:bg-[#091220]'
+          ? 'bg-mx-surface border-mx-border hover:border-mx-borderActive hover:bg-mx-panel'
+          : 'bg-mx-surface border-mx-border hover:border-mx-borderActive hover:bg-mx-panel'
       }`}
     >
       {/* Top Banner Tag */}
@@ -53,7 +53,7 @@ export const CandidateVesselCard: React.FC<CandidateVesselCardProps> = ({
         <div className="flex items-center justify-between mb-2">
           <span className="text-[9px] font-mono font-bold uppercase tracking-wider px-2 py-0.5 rounded bg-amber-950/80 text-amber-300 border border-amber-500/40 flex items-center gap-1">
             <AlertTriangle className="w-3 h-3" />
-            TOP ATTRIBUTION SUSPECT (RANK #{candidate.ranking || 1})
+            TOP RANKED CANDIDATE (RANK #{candidate.ranking || 1})
           </span>
           <CategoryBadge category="INFERRED" size="xs" />
         </div>
@@ -65,13 +65,13 @@ export const CandidateVesselCard: React.FC<CandidateVesselCardProps> = ({
           <div className="flex items-center gap-2 mb-1">
             <div
               className={`p-1.5 rounded-lg ${
-                isTopRanked ? 'bg-amber-500/10 text-amber-400' : 'bg-slate-800 text-mx-text'
+                isTopRanked ? 'bg-mx-selected text-mx-text' : 'bg-mx-panel text-mx-text'
               }`}
             >
               <Ship className="w-4 h-4" />
             </div>
             <div>
-              <h4 className="text-xs font-bold text-white tracking-wide truncate">
+              <h4 className="text-xs font-bold text-mx-text tracking-wide truncate">
                 {candidate.vessel?.vessel_name || 'UNKNOWN VESSEL'}
               </h4>
               <div className="flex items-center gap-2 text-[10px] font-mono text-mx-secondary">
@@ -86,11 +86,11 @@ export const CandidateVesselCard: React.FC<CandidateVesselCardProps> = ({
           <div className="grid grid-cols-2 gap-2 mt-2.5 pt-2 border-t border-mx-border/80 text-[10px] font-mono">
             <div className="flex items-center gap-1.5 text-mx-secondary">
               <MapPin className="w-3 h-3 text-cyan-400" />
-              <span>Dist: <b className="text-mx-text">{candidate.evidence_summary?.closest_distance_km ? candidate.evidence_summary.closest_distance_km.toFixed(1) : '1.2'} km</b></span>
+              <span>Dist: <b className="text-mx-text">{candidate.evidence_summary?.closest_distance_km != null ? `${candidate.evidence_summary.closest_distance_km.toFixed(1)} km` : 'Unavailable'}</b></span>
             </div>
             <div className="flex items-center gap-1.5 text-mx-secondary">
               <Gauge className="w-3 h-3 text-cyan-400" />
-              <span>Speed: <b className="text-mx-text">{(candidate.evidence_summary?.speed_at_closest_knots || 12.4).toFixed(1)} kn</b></span>
+              <span>Speed: <b className="text-mx-text">{candidate.evidence_summary?.speed_at_closest_knots != null ? `${candidate.evidence_summary.speed_at_closest_knots.toFixed(1)} kn` : 'Unavailable'}</b></span>
             </div>
           </div>
 
@@ -100,9 +100,9 @@ export const CandidateVesselCard: React.FC<CandidateVesselCardProps> = ({
               <span>Spatio-Temporal Prox:</span>
               <span className="text-cyan-300">{Math.round(candidate.spatial_proximity_score || 0)}%</span>
             </div>
-            <div className="w-full h-1 bg-slate-800 rounded-full overflow-hidden">
+            <div className="w-full h-1 bg-mx-elevated rounded-full overflow-hidden">
               <div
-                className="h-full bg-cyan-400 rounded-full"
+                className="h-full bg-mx-primary rounded-full"
                 style={{ width: `${Math.min(100, candidate.spatial_proximity_score || 0)}%` }}
               />
             </div>

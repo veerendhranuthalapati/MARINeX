@@ -242,3 +242,68 @@ class ReportGeneratorService:
 
         lines.extend(["", "---", f"> **Legal Disclaimer:** {report.legal_disclaimer}"])
         return "\n".join(lines)
+
+    @staticmethod
+    def generate_v2_forensic_markdown(bundle: Dict[str, Any]) -> str:
+        """Render an abstention-aware v2 attribution dossier from AttributionInvestigationService output."""
+        event = bundle["event"]
+        run = bundle["run"]
+        acq = event.acquisition
+        geom = event.geometry
+        unc = event.detection_uncertainty
+
+        lines = [
+            f"# MARINeX Vessel Attribution Investigation Report ({run.run_id})",
+            f"**Generated (UTC):** {run.created_at.strftime('%Y-%m-%d %H:%M UTC')}",
+            f"**Algorithm Version:** `{run.algorithm_version}` | **Config Hash:** `{run.config_hash}`",
+            f"**Conclusion:** `{run.conclusion}` | **Abstention Reason:** `{run.abstention_reason.value}`",
+            "",
+            f"> {run.conclusion_detail}",
+            "",
+            "## 1. Spill Event & Satellite Metadata",
+            f"- **Event ID:** `{event.event_id}` | **Validation Tier:** `{event.event_validation_tier.value}`",
+            f"- **Platform / Sensor:** {acq.platform or 'Unknown'} / {acq.sensor or 'Unknown'}",
+            f"- **Acquisition Center (UTC):** {acq.acquisition_center_utc.isoformat() if acq.acquisition_center_utc else 'MISSING'}",
+            f"- **Georeferenced / CRS:** {acq.georeferenced} ({acq.crs or 'NONE'}) | **Pixel Spacing:** {acq.pixel_spacing_m} m",
+            f"- **Spill Area / Centroid:** {geom.area_km2} km² @ {geom.centroid}",
+            f"- **Detection Score (uncalibrated unless noted):** mean={unc.mean_score} (calibrated={unc.calibrated}, human_validated={unc.human_validated})",
+            "",
+            "## 2. Data Provenance & Coverage",
+            f"- **AIS Providers:** {', '.join(run.ais_providers_used) or 'None'} (`{run.ais_coverage_status}`)",
+            f"- **Environmental Providers:** {', '.join(run.env_providers_used) or 'None'} (`{run.drift_status}`)",
+            f"- **AIS Query Window (UTC):** {run.ais_query_start_utc} → {run.ais_query_end_utc}",
+            f"- **AIS Search BBox:** {run.ais_query_bbox}",
+            "",
+            "## 3. Candidate Vessel Ranking",
+        ]
+
+        if not run.candidates:
+            lines.append("No candidate vessels ranked (see conclusion / abstention reason above).")
+        else:
+            lines.append(
+                "| Rank | Vessel | MMSI | IMO | Score | Spatial | Temporal | Drift | AIS Qual | CPA (km) | Uncertainty |"
+            )
+            lines.append("|---:|---|---|---|---:|---:|---:|---:|---:|---:|---|")
+            for c in run.candidates:
+                drift_s = f"{c.components.drift_compatibility:.1f}" if c.components.drift_compatibility is not None else "N/A"
+                lines.append(
+                    f"| {c.rank} | {c.vessel_name} | {c.mmsi} | {c.imo or '—'} | "
+                    f"**{c.ranking_score:.1f}** | {c.components.spatial_compatibility:.1f} | "
+                    f"{c.components.temporal_compatibility:.1f} | {drift_s} | "
+                    f"{c.components.ais_data_quality:.1f} | {c.closest_approach_km} | {c.uncertainty_tier} |"
+                )
+            lines.append("")
+            for c in run.candidates[:5]:
+                lines.append(f"### Candidate #{c.rank}: {c.vessel_name} (MMSI {c.mmsi})")
+                lines.append(f"- **Supporting Evidence:** {'; '.join(c.positive_evidence) or 'None'}")
+                lines.append(f"- **Contradictory Evidence:** {'; '.join(c.contradictory_evidence) or 'None'}")
+                lines.append(f"- **Missing Evidence:** {'; '.join(c.missing_evidence) or 'None'}")
+
+        lines.extend([
+            "",
+            "## 4. Methodological Limitations & Governance",
+            "- Scores indicate investigative compatibility, NOT legal proof or probability of causation.",
+            "- AIS coverage gaps do not prove vessel absence; interpolated positions are distinct from observed AIS reports.",
+            "- Surface Lagrangian drift approximates transport without full 3D oil weathering unless coupled to OpenOil.",
+        ])
+        return "\n".join(lines)

@@ -9,8 +9,9 @@ from app.repositories.vessel_repo import VesselRepository
 from app.services.attribution.engine import VesselAttributionEngine
 from app.services.drift.service import MockDriftService
 from app.services.environmental.service import EnvironmentalService
+from app.services.environmental.demo_guard import is_demo_slick, require_demo_slick
 from app.services.evidence import EvidenceService
-from app.api.v1.ais import get_ais_provider
+from app.services.ais.csv_provider import CSVAISProvider
 from app.schemas.attribution import (
     AttributionRunRequest,
     AttributionResultsResponse,
@@ -37,6 +38,7 @@ def run_vessel_attribution(
     slick = SlickRepository.get_by_id(db, slick_id)
     if not slick:
         raise HTTPException(status_code=404, detail=f"Slick '{slick_id}' not found.")
+    require_demo_slick(db, slick)
 
     # 1. Obtain environmental conditions & run drift hindcast to find origin
     env_service = EnvironmentalService()
@@ -77,7 +79,7 @@ def run_vessel_attribution(
         ]
 
     # 2. Query AIS trajectories in spatio-temporal search window
-    ais_provider = get_ais_provider()
+    ais_provider = CSVAISProvider()
     # Search bbox around origin and slick
     delta_deg = req.search_radius_km / 111.0
     search_bbox = [
@@ -102,6 +104,9 @@ def run_vessel_attribution(
         trajectories=trajectories,
         weights_override=req.weights,
     )
+    results.data_provenance = "DEMO_DATA"
+    results.disclaimer = "DEMO ONLY: synthetic environmental forcing and sample AIS; results do not support a real-world attribution."
+    results.conclusion_detail = "DEMO ONLY: " + results.conclusion_detail
 
     # 4. Save candidates to database
     for cand in results.candidates:
@@ -123,6 +128,7 @@ def run_vessel_attribution(
         EvidenceService.record_ais(
             db, incident_id=incident_id, slick_id=slick_id,
             vessel_count=len(trajectories),
+            demo=True,
             query_window={"search_bbox": search_bbox,
                           "t_start": t_start.isoformat(), "t_end": t_end.isoformat()},
         )
@@ -135,6 +141,11 @@ def run_vessel_attribution(
 @router.get("/candidates/{slick_id}", response_model=List[VesselCandidateResponse])
 def get_slick_candidates(slick_id: str, db: Session = Depends(get_db)):
     """Retrieve ranked candidate polluters previously evaluated for this oil slick."""
+    slick = SlickRepository.get_by_id(db, slick_id)
+    if not slick:
+        raise HTTPException(status_code=404, detail=f"Slick '{slick_id}' not found.")
+    if not is_demo_slick(db, slick):
+        return []
     db_cands = InvestigationRepository.get_candidates_for_slick(db, slick_id)
     if not db_cands:
         # If not evaluated yet, run attribution automatically with default parameters

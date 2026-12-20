@@ -1,7 +1,8 @@
-from datetime import datetime
+from datetime import datetime, timezone
+import math
 from typing import Any, Dict, List, Optional
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 
 class BBoxQuery(BaseModel):
@@ -19,7 +20,23 @@ class AsfSearchRequest(BaseModel):
     beam_mode: Optional[List[str]] = None
     polarization: Optional[List[str]] = None
     processing_level: Optional[str] = None
-    max_results: Optional[int] = None
+    max_results: Optional[int] = Field(default=None, ge=1, le=1000)
+
+    @model_validator(mode="after")
+    def validate_search_window(self):
+        b = self.bbox
+        if not all(math.isfinite(v) for v in (b.west, b.south, b.east, b.north)):
+            raise ValueError("Bounding box coordinates must be finite")
+        if not (-180 <= b.west < b.east <= 180 and -90 <= b.south < b.north <= 90):
+            raise ValueError("Use a valid bounding box with west < east and south < north; antimeridian searches must be split")
+        try:
+            times = [datetime.fromisoformat(value.replace("Z", "+00:00")) for value in (self.start, self.end)]
+        except ValueError as exc:
+            raise ValueError("Start and end must be ISO dates or timestamps") from exc
+        times = [t.replace(tzinfo=timezone.utc) if t.tzinfo is None else t.astimezone(timezone.utc) for t in times]
+        if times[0] > times[1]:
+            raise ValueError("Start must not be later than end")
+        return self
 
 
 class AsfDownloadRequest(BaseModel):

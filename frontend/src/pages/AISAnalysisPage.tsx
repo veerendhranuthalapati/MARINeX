@@ -1,19 +1,9 @@
-import React, { useState, useEffect } from 'react';
+import React, { useMemo, useState, useEffect, useRef } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { MarineXApi } from '../services/api';
 import { Vessel, AISPoint } from '../types';
-import { Badge } from '../components/common/Badge';
-import {
-  Radio,
-  Ship,
-  Search,
-  Activity,
-  Compass,
-  Clock,
-  TrendingDown,
-  ChevronRight,
-  Anchor,
-} from 'lucide-react';
+import { Search, Ship, ArrowUpRight } from 'lucide-react';
+import { Link } from 'react-router-dom';
 import {
   ResponsiveContainer,
   LineChart,
@@ -23,8 +13,24 @@ import {
   Tooltip as RechartsTooltip,
   CartesianGrid,
 } from 'recharts';
-import { PageShell } from '../components/ui/PageShell';
-import { MX_CHART } from '../components/ui/rechartsTheme';
+import '../styles/workspace-pages.css';
+
+const CHART = {
+  grid: 'var(--chart-grid)',
+  axis: 'var(--chart-axis)',
+  tick: { fill: 'var(--chart-axis)', fontSize: 11 },
+  line: 'var(--info)',
+};
+
+function sogOf(pt: AISPoint): number | null {
+  const value = pt.speed_over_ground_knots ?? pt.speed;
+  return typeof value === 'number' && Number.isFinite(value) ? value : null;
+}
+
+function cogOf(pt: AISPoint): number | null {
+  const value = pt.course_over_ground_deg ?? pt.course;
+  return typeof value === 'number' && Number.isFinite(value) ? value : null;
+}
 
 export const AISAnalysisPage: React.FC = () => {
   const [searchParams] = useSearchParams();
@@ -33,12 +39,18 @@ export const AISAnalysisPage: React.FC = () => {
   const [trajectory, setTrajectory] = useState<AISPoint[]>([]);
   const [loadingTracks, setLoadingTracks] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
+  const [loadingVessels, setLoadingVessels] = useState(true);
+  const [vesselError, setVesselError] = useState<string | null>(null);
+  const [trackError, setTrackError] = useState<string | null>(null);
+  const trackRequest = useRef(0);
 
   useEffect(() => {
     loadVessels();
   }, []);
 
   const loadVessels = async () => {
+    setLoadingVessels(true);
+    setVesselError(null);
     try {
       const data = await MarineXApi.getVessels();
       setVessels(data);
@@ -52,30 +64,49 @@ export const AISAnalysisPage: React.FC = () => {
       }
     } catch (err) {
       console.error('Failed to load vessels:', err);
+      setVesselError('Vessels could not be loaded. Check the connection and try again.');
+    } finally {
+      setLoadingVessels(false);
     }
   };
 
   const selectVessel = async (vessel: Vessel) => {
+    const requestId = ++trackRequest.current;
     setSelectedVessel(vessel);
+    setTrajectory([]);
+    setTrackError(null);
     setLoadingTracks(true);
     try {
       const pts = await MarineXApi.getVesselTrajectory(vessel.id);
-      // Sort chronologically
       pts.sort((a, b) => new Date(a.timestamp).getTime() - new Date(b.timestamp).getTime());
-      setTrajectory(pts);
+      if (trackRequest.current === requestId) setTrajectory(pts);
     } catch (err) {
       console.error('Failed to load trajectory for MMSI:', vessel.mmsi);
+      if (trackRequest.current === requestId) setTrackError('The track could not be loaded for this vessel.');
     } finally {
-      setLoadingTracks(false);
+      if (trackRequest.current === requestId) setLoadingTracks(false);
     }
   };
 
   const chartData = trajectory.map((pt) => ({
     time: new Date(pt.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
-    sog: pt.speed_over_ground_knots,
-    cog: pt.course_over_ground_deg,
-    distance: pt.distance_to_origin_km || 0,
+    sog: sogOf(pt),
   }));
+
+  const stats = useMemo(() => {
+    const speeds = trajectory.map(sogOf).filter((v): v is number => v !== null);
+    if (speeds.length === 0) {
+      return { min: '—', max: '—', mean: '—' };
+    }
+    const min = Math.min(...speeds);
+    const max = Math.max(...speeds);
+    const mean = speeds.reduce((sum, n) => sum + n, 0) / speeds.length;
+    return {
+      min: `${min.toFixed(1)} kts`,
+      max: `${max.toFixed(1)} kts`,
+      mean: `${mean.toFixed(1)} kts`,
+    };
+  }, [trajectory]);
 
   const filteredVessels = vessels.filter(
     (v) =>
@@ -83,172 +114,140 @@ export const AISAnalysisPage: React.FC = () => {
       v.mmsi.toString().includes(searchQuery)
   );
 
+  const logRows = [...trajectory].reverse();
+
   return (
-    <PageShell
-      kicker="Intelligence"
-      title="AIS Vessel Telemetry & Kinematics"
-      subtitle="Inspect vessel tracks, speed-over-ground anomalies, course changes, and CPA to spill coordinates."
-    >
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
-        {/* Vessel List (4 cols) */}
-        <div className="lg:col-span-4 space-y-3">
-          <div className="relative">
-            <Search className="w-4 h-4 absolute left-3 top-2.5 text-mx-muted" />
+    <div className="wx-page">
+      <header className="wx-hero">
+        <div>
+          <p className="wx-kicker">Intelligence</p>
+          <h1>AIS tracks</h1>
+          <p className="wx-lead">Inspect vessel tracks, speed-over-ground, and course from stored AIS positions.</p>
+        </div>
+      </header>
+
+      <div className="wx-ais">
+        <aside className="wx-ais-list">
+          <div className="workspace-list-heading"><span>VESSEL DIRECTORY</span><strong>{loadingVessels ? 'Loading…' : `${filteredVessels.length} shown`}</strong></div>
+          <label className="wx-ais-search">
+            <Search size={16} />
             <input
               type="text"
+              aria-label="Search vessels"
               placeholder="Search vessel name, MMSI..."
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
-              className="mx-input pl-9"
             />
-          </div>
-
-          <div className="space-y-2 max-h-[600px] overflow-y-auto pr-1">
+          </label>
+          <div className="wx-log">
+            {vesselError && <div role="alert" className="workspace-list-empty">{vesselError}<br /><button className="workspace-text-action" type="button" onClick={() => void loadVessels()}>Try again ↗</button></div>}
+            {!loadingVessels && !vesselError && filteredVessels.length === 0 && <p className="workspace-list-empty">{vessels.length ? 'No vessels match this search.' : 'No vessels are available yet.'}</p>}
             {filteredVessels.map((v) => {
               const isSelected = selectedVessel?.id === v.id;
               return (
-                <div
+                <button
                   key={v.id}
+                  type="button"
                   onClick={() => selectVessel(v)}
-                  className={`p-3 rounded-xl border transition-all cursor-pointer ${
-                    isSelected
-                      ? 'bg-mx-activeNav border-mx-borderActive shadow-[0_0_20px_rgba(22,119,255,0.12)]'
-                      : 'bg-mx-panel border-mx-border hover:border-mx-borderActive'
-                  }`}
+                  className={`wx-vessel${isSelected ? ' is-active' : ''}`}
                 >
-                  <div className="flex items-center justify-between">
-                    <div className="flex items-center gap-2.5">
-                      <div className="p-2 rounded-lg bg-mx-bg border border-mx-border text-cyan-400">
-                        <Ship className="w-4 h-4" />
-                      </div>
-                      <div>
-                        <h4 className="font-bold text-xs text-mx-text">{v.vessel_name}</h4>
-                        <div className="text-[10px] text-mx-secondary font-mono">
-                          MMSI: {v.mmsi} • Flag: {v.flag}
-                        </div>
-                      </div>
-                    </div>
-                    <Badge variant="info" size="sm">
-                      {v.vessel_type}
-                    </Badge>
-                  </div>
-                </div>
+                  <span>
+                    <strong>{v.vessel_name}</strong>
+                    <span>MMSI {v.mmsi} · {v.flag}</span>
+                  </span>
+                  <span className="wx-pill">{v.vessel_type}</span>
+                </button>
               );
             })}
           </div>
-        </div>
+        </aside>
 
-        {/* Kinematics Charts & Trackpoints (8 cols) */}
-        <div className="lg:col-span-8 space-y-4">
+        <section className="wx-ais-main">
           {selectedVessel ? (
             <>
-              {/* Vessel Telemetry Header Card */}
-              <div className="mx-card flex flex-wrap items-center justify-between gap-4 !p-4">
+              <div className="wx-ais-head">
                 <div>
-                  <div className="flex items-center gap-2">
-                    <h2 className="text-base font-extrabold text-mx-text">
-                      {selectedVessel.vessel_name}
-                    </h2>
-                    <Badge variant="primary" size="sm">
-                      MMSI: {selectedVessel.mmsi}
-                    </Badge>
-                    <Badge variant="neutral" size="sm">
-                      IMO: {selectedVessel.imo || 'N/A'}
-                    </Badge>
-                  </div>
-                  <div className="flex items-center gap-3 text-xs text-mx-secondary font-mono mt-1">
-                    <span>Type: {selectedVessel.vessel_type}</span>
-                    <span>•</span>
-                    <span>Flag: {selectedVessel.flag}</span>
-                    <span>•</span>
-                    <span>Length: {selectedVessel.length_m || 240}m</span>
-                  </div>
-                </div>
-
-                <div className="flex items-center gap-3">
-                  <div className="text-right font-mono text-xs">
-                    <div className="text-mx-secondary">Recorded Pings</div>
-                    <div className="text-mx-text font-bold">{trajectory.length} AIS positions</div>
-                  </div>
+                  <h2>{selectedVessel.vessel_name}</h2>
+                  <p className="wx-ais-meta">
+                    MMSI {selectedVessel.mmsi}
+                    {' · '}
+                    IMO {selectedVessel.imo ?? 'N/A'}
+                    {' · '}
+                    {selectedVessel.vessel_type}
+                    {' · '}
+                    {selectedVessel.flag}
+                    {selectedVessel.length_m ? ` · ${selectedVessel.length_m} m` : ''}
+                  </p>
                 </div>
               </div>
-
-              {/* SOG Speed-Over-Ground Chart */}
-              <div className="mx-card !p-4 space-y-3">
-                <div className="flex items-center justify-between">
-                  <h3 className="text-xs font-bold uppercase tracking-wider text-mx-text flex items-center gap-2">
-                    <Activity className="w-4 h-4 text-cyan-400" />
-                    Speed Over Ground (SOG) Kinematics Profile
-                  </h3>
-                  <span className="text-[10px] font-mono text-mx-muted">Knots vs Time</span>
+              <div className="wx-ais-stats">
+                <div>
+                  <span>Recorded pings</span>
+                  <strong>{loadingTracks ? '…' : trajectory.length}</strong>
                 </div>
-
-                <div className="h-[260px] w-full min-h-[200px]">
+                <div>
+                  <span>Min SOG</span>
+                  <strong>{loadingTracks ? '…' : stats.min}</strong>
+                </div>
+                <div>
+                  <span>Mean SOG</span>
+                  <strong>{loadingTracks ? '…' : stats.mean}</strong>
+                </div>
+                <div>
+                  <span>Max SOG</span>
+                  <strong>{loadingTracks ? '…' : stats.max}</strong>
+                </div>
+              </div>
+              {trackError && <div role="alert" className="workspace-inline-alert">{trackError} <button type="button" className="workspace-text-action" onClick={() => void selectVessel(selectedVessel)}>Try again ↗</button></div>}
+              {!loadingTracks && !trackError && trajectory.length === 0 && <p className="workspace-list-empty">No positions are available for this vessel.</p>}
+              <div className="wx-chart">
+                <h3>Speed over ground</h3>
+                <div style={{ height: 240 }}>
                   <ResponsiveContainer width="100%" height="100%">
-                    <LineChart data={chartData} margin={MX_CHART.margin}>
-                      <CartesianGrid strokeDasharray="3 3" stroke={MX_CHART.gridStroke} />
-                      <XAxis dataKey="time" stroke={MX_CHART.axisStroke} tick={MX_CHART.tick} />
-                      <YAxis stroke={MX_CHART.axisStroke} tick={MX_CHART.tick} domain={['auto', 'auto']} unit=" kts" />
-                      <RechartsTooltip contentStyle={MX_CHART.tooltip.contentStyle} labelStyle={MX_CHART.tooltip.labelStyle} />
-                      <Line
-                        type="monotone"
-                        dataKey="sog"
-                        stroke={MX_CHART.line.stroke}
-                        strokeWidth={MX_CHART.line.strokeWidth}
-                        dot={false}
-                        activeDot={{ r: 4, fill: '#35D5F5' }}
-                        name="Speed (kts)"
-                      />
+                    <LineChart data={chartData} margin={{ top: 8, right: 12, left: 0, bottom: 4 }}>
+                      <CartesianGrid strokeDasharray="3 3" stroke={CHART.grid} />
+                      <XAxis dataKey="time" stroke={CHART.axis} tick={CHART.tick} />
+                      <YAxis stroke={CHART.axis} tick={CHART.tick} domain={['auto', 'auto']} unit=" kts" />
+                      <RechartsTooltip />
+                      <Line type="monotone" dataKey="sog" stroke={CHART.line} strokeWidth={2} dot={false} name="Speed (kts)" />
                     </LineChart>
                   </ResponsiveContainer>
                 </div>
               </div>
-
-              {/* Waypoint Telemetry Log Table */}
-              <div className="mx-panel overflow-hidden">
-                <div className="px-4 py-2.5 bg-mx-bg/90 text-xs font-bold uppercase tracking-wider text-mx-text font-mono flex items-center justify-between">
-                  <span>Chronological Waypoint Log</span>
-                  <span className="text-[10px] text-mx-muted font-normal">Latest First</span>
-                </div>
-                <div className="max-h-48 overflow-y-auto">
-                  <table className="w-full text-left text-xs font-mono">
-                    <thead className="bg-mx-bg/60 text-mx-secondary text-[10px] uppercase border-b border-mx-border">
-                      <tr>
-                        <th className="p-2.5">Timestamp (UTC)</th>
-                        <th className="p-2.5">Coordinates</th>
-                        <th className="p-2.5">Speed (SOG)</th>
-                        <th className="p-2.5">Course (COG)</th>
+              <div className="wx-log-head">
+                <span>Waypoint log</span>
+                <span>Latest first</span>
+              </div>
+              <div className="wx-log">
+                <table>
+                  <thead>
+                    <tr>
+                      <th>Timestamp (UTC)</th>
+                      <th>Coordinates</th>
+                      <th>Speed (SOG)</th>
+                      <th>Course (COG)</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {logRows.map((pt, idx) => (
+                      <tr key={idx}>
+                        <td>{new Date(pt.timestamp).toUTCString().slice(5, 22)}</td>
+                        <td>
+                          {pt.latitude.toFixed(4)}°, {pt.longitude.toFixed(4)}°
+                        </td>
+                        <td>{sogOf(pt) ?? '—'}{sogOf(pt) !== null ? ' kts' : ''}</td>
+                        <td>{cogOf(pt) ?? '—'}{cogOf(pt) !== null ? '°' : ''}</td>
                       </tr>
-                    </thead>
-                    <tbody className="divide-y divide-mx-border text-mx-text">
-                      {trajectory.map((pt, idx) => (
-                        <tr key={idx} className="hover:bg-mx-elevated/40">
-                          <td className="p-2.5 text-mx-secondary">
-                            {new Date(pt.timestamp).toUTCString().slice(5, 22)}
-                          </td>
-                          <td className="p-2.5">
-                            {pt.latitude.toFixed(4)}°N, {pt.longitude.toFixed(4)}°E
-                          </td>
-                          <td className="p-2.5 font-bold text-cyan-400">
-                            {pt.speed_over_ground_knots} kts
-                          </td>
-                          <td className="p-2.5 text-mx-text">
-                            {pt.course_over_ground_deg}°
-                          </td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
+                    ))}
+                  </tbody>
+                </table>
               </div>
             </>
           ) : (
-            <div className="mx-card p-8 text-center text-xs text-mx-muted">
-              Select a vessel to inspect trajectory kinematics.
-            </div>
+            <div className="workspace-guidance workspace-guidance-inset"><div className="workspace-guidance-icon"><Ship size={22} /></div><div><span className="workspace-guidance-kicker">TRACK EXPLORER</span><h2>{loadingVessels ? 'Loading vessel directory…' : 'Follow the movement.'}</h2><p>Select a vessel to inspect its recorded positions, speed and course. AIS tracks provide context for analysis; they do not establish responsibility.</p><div className="workspace-guidance-links"><Link to="/intelligence/attribution">Explore attribution <ArrowUpRight size={14} /></Link></div></div></div>
           )}
-        </div>
+        </section>
       </div>
-    </PageShell>
+    </div>
   );
 };

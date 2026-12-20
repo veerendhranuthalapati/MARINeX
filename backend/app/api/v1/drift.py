@@ -8,6 +8,7 @@ from app.repositories.slick_repo import SlickRepository
 from app.models.drift import DriftSimulation
 from app.services.drift.service import MockDriftService
 from app.services.environmental.service import EnvironmentalService
+from app.services.environmental.demo_guard import require_demo_slick
 from app.services.environmental.quality import EnvironmentQualityChecker
 from app.services.evidence import EvidenceService
 from app.schemas.drift import DriftSimulationRequest, DriftSimulationResponse
@@ -28,6 +29,7 @@ def run_drift_simulation(
     slick = SlickRepository.get_by_id(db, slick_id)
     if not slick:
         raise HTTPException(status_code=404, detail=f"Slick '{slick_id}' not found.")
+    require_demo_slick(db, slick)
 
     env_service = EnvironmentalService()
     lon, lat = slick.centroid[0], slick.centroid[1]
@@ -60,6 +62,7 @@ def run_drift_simulation(
         current_u=env.ocean_current.u_component_mps,
         current_v=env.ocean_current.v_component_mps,
     )
+    sim_res.parameters = {**sim_res.parameters, "data_provenance": "DEMO_DATA", "forcing_source": env.source}
 
     # Persist simulation in DB
     sim_db = DriftSimulation(
@@ -93,6 +96,10 @@ def run_drift_simulation(
 @router.get("/{slick_id}", response_model=DriftSimulationResponse)
 def get_latest_drift_simulation(slick_id: str, db: Session = Depends(get_db)):
     """Retrieve the latest drift simulation/hindcast executed for this oil slick."""
+    slick = SlickRepository.get_by_id(db, slick_id)
+    if not slick:
+        raise HTTPException(status_code=404, detail=f"Slick '{slick_id}' not found.")
+    require_demo_slick(db, slick)
     sim = (
         db.query(DriftSimulation)
         .filter(DriftSimulation.slick_id == slick_id)

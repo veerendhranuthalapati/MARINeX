@@ -1,0 +1,14 @@
+schema: real_s1_research_experimental_v1
+status: experimental_not_default
+experiment_id_template: m11_sam_lora_smoke_seed{seed}
+research_variant: M11
+model:
+  name: research_unet
+  variant_id: M11
+  modules:
+    foundation_adapter: true
+training:
+  enabled: false
+  note: smoke_forward_backward_only_when_checkpoint_available
+  max_batch: 1
+  tile: 256

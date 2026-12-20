@@ -50,13 +50,16 @@ class UNetBaseline(BaseSegmentationModel):
 
         self.outc = nn.Conv2d(bf, num_classes, kernel_size=1)
 
-    def forward(self, x: torch.Tensor) -> torch.Tensor:
+    def encode(self, x: torch.Tensor):
+        """Encoder stages for research heads (bottleneck = x5)."""
         x1 = self.inc(x)
         x2 = self.down1(x1)
         x3 = self.down2(x2)
         x4 = self.down3(x3)
         x5 = self.down4(x4)
+        return x1, x2, x3, x4, x5
 
+    def decode(self, x1, x2, x3, x4, x5) -> torch.Tensor:
         x = self.up1(x5)
         x = torch.cat([x, x4], dim=1)
         x = self.conv_up1(x)
@@ -72,6 +75,7 @@ class UNetBaseline(BaseSegmentationModel):
         x = self.up4(x)
         x = torch.cat([x, x1], dim=1)
         x = self.conv_up4(x)
+        return self.outc(x)
 
-        logits = self.outc(x)
-        return logits
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        return self.decode(*self.encode(x))

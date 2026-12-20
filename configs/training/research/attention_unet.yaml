@@ -1,0 +1,13 @@
+schema: real_s1_research_experimental_v1
+status: experimental
+experiment_id_template: m3_channel_attn_unet_seed{seed}
+research_variant: M3
+model:
+  name: research_unet
+  variant_id: M3
+  modules:
+    attention:
+      channel: true
+training:
+  loss: BCEWithDiceLoss
+  batch_size: 2

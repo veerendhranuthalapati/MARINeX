@@ -1,0 +1,12 @@
+schema: real_s1_research_experimental_v1
+status: experimental
+experiment_id_template: env_fusion_unet_seed{seed}
+model:
+  name: research_unet
+  modules:
+    env:
+      enabled: true
+      env_dim: 8
+training:
+  loss: BCEWithDiceLoss
+  environmental_data: measured_only

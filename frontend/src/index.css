@@ -1,3 +1,5 @@
+@import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=TASA+Orbiter:wght@400;500;600;700;800&display=swap');
+
 @tailwind base;
 @tailwind components;
 @tailwind utilities;
@@ -9,7 +11,7 @@
   }
   h1, h2, h3, .font-display,
   h4, h5, h6, .font-heading {
-    font-family: 'Space Grotesk', sans-serif;
+    font-family: 'TASA Orbiter', sans-serif;
   }
   code, pre, .font-mono {
     font-family: 'JetBrains Mono', monospace;
@@ -27,8 +29,11 @@
     @apply w-full px-3 py-2 rounded-md bg-mx-surface border border-mx-border text-sm text-mx-text placeholder:text-mx-muted focus:outline-none focus:border-mx-primary;
   }
   .mx-btn-primary {
-    @apply inline-flex items-center justify-center gap-2 px-4 py-2 rounded-md bg-mx-primary hover:bg-mx-primaryHover text-mx-text text-xs font-medium disabled:opacity-50 transition-colors;
+    @apply inline-flex items-center justify-center gap-2 px-4 py-2 rounded-full text-mx-text text-xs font-medium disabled:opacity-50 transition-colors;
+    background: var(--accent);
+    color: var(--accent-ink);
   }
+  .mx-btn-primary:hover { background: var(--accent); filter: brightness(0.96); }
   .mx-btn-ghost {
     @apply inline-flex items-center gap-2 px-3 py-2 rounded-md border border-mx-border text-mx-secondary hover:text-mx-text hover:bg-mx-panel text-xs transition-colors;
   }
@@ -39,9 +44,150 @@
   height: 6px;
 }
 ::-webkit-scrollbar-track {
-  background: #1e1e1c;
+  background: var(--mx-elevated);
 }
 ::-webkit-scrollbar-thumb {
-  background: #3a3a36;
+  background: var(--scrollbar-thumb);
   border-radius: 3px;
+}
+
+/* Keep the workspace's existing evidence and status components legible in the
+   light theme. The map imagery itself retains its own contrast and colors. */
+html[data-theme='light'] .marinex-workspace [class*="text-cyan-"],
+html[data-theme='light'] .marinex-workspace [class*="text-blue-"] { color: var(--mx-primary); }
+html[data-theme='light'] .marinex-workspace [class*="bg-cyan-9"],
+html[data-theme='light'] .marinex-workspace [class*="bg-blue-9"] { background-color: var(--accent); }
+html[data-theme='light'] .marinex-workspace [class*="border-cyan-"],
+html[data-theme='light'] .marinex-workspace [class*="border-blue-"] { border-color: var(--border-strong); }
+html[data-theme='light'] .marinex-workspace [class*="text-amber-"] { color: var(--warn); }
+html[data-theme='light'] .marinex-workspace [class*="bg-amber-9"],
+html[data-theme='light'] .marinex-workspace [class*="bg-yellow-9"] { background-color: var(--accent); }
+html[data-theme='light'] .marinex-workspace [class*="text-yellow-"] { color: var(--warn); }
+html[data-theme='light'] .marinex-workspace [class*="text-red-"],
+html[data-theme='light'] .marinex-workspace [class*="text-rose-"] { color: var(--bad); }
+html[data-theme='light'] .marinex-workspace [class*="bg-red-9"],
+html[data-theme='light'] .marinex-workspace [class*="bg-rose-9"] { background-color: var(--mx-panel); }
+html[data-theme='light'] .marinex-workspace [class*="text-emerald-"] { color: var(--ok); }
+html[data-theme='light'] .marinex-workspace [class*="bg-emerald-9"] { background-color: var(--mx-panel); }
+html[data-theme='light'] .marinex-workspace [class*="bg-slate-9"],
+html[data-theme='light'] .marinex-workspace [class*="bg-slate-8"] { background-color: var(--mx-elevated); }
+html[data-theme='light'] .marinex-workspace [class*="text-slate-3"],
+html[data-theme='light'] .marinex-workspace [class*="text-slate-4"] { color: var(--text-3); }
+html[data-theme='light'] .marinex-workspace [class*="border-slate-"] { border-color: var(--border); }
+html[data-theme='light'] .marinex-workspace [class*="bg-cyan-4"]:not(.marinex-map *),
+html[data-theme='light'] .marinex-workspace [class*="bg-blue-4"]:not(.marinex-map *) { background-color: var(--mx-primary); }
+.marinex-workspace input[type="range"] { accent-color: var(--focus); }
+.marinex-workspace main h1 { letter-spacing: -0.035em; }
+.marinex-workspace a:focus-visible,
+.marinex-workspace button:focus-visible,
+.marinex-workspace input:focus-visible,
+.marinex-workspace select:focus-visible { outline: 2px solid var(--focus); outline-offset: 3px; }
+
+/* The ocean is a backdrop, while the workspace remains a legible surface. */
+.marinex-workspace {
+  background: linear-gradient(135deg, var(--hero-overlay-a), var(--hero-overlay-b)),
+    url('/landing/ocean-editorial.png') center / cover no-repeat;
+}
+.workspace-sidebar {
+  background: var(--legacy-sidebar);
+  border-right: 1px solid var(--legacy-line);
+  box-shadow: var(--legacy-sidebar-shadow);
+}
+.workspace-sidebar-title {
+  color: var(--text-3);
+  font: 700 9px 'Inter', sans-serif;
+  letter-spacing: .16em;
+}
+.workspace-sidebar-title span { color: var(--text-3); margin-left: 5px; }
+.workspace-sidebar nav a { border-radius: 10px; min-height: 39px; }
+.workspace-topbar {
+  background: var(--legacy-topbar);
+  border-bottom: 1px solid var(--legacy-line);
+  backdrop-filter: blur(18px);
+}
+.workspace-scroll { padding: 20px; }
+.workspace-frame {
+  max-width: 1680px;
+  min-height: 100%;
+  margin: 0 auto;
+  padding: clamp(22px, 3vw, 46px);
+  border: 1px solid var(--legacy-frame-border);
+  border-radius: 20px;
+  background: var(--legacy-frame);
+  box-shadow: var(--legacy-frame-shadow);
+  backdrop-filter: blur(16px);
+}
+.sar-frame { background: var(--sar-frame); }
+.token-info { color: var(--info); }
+.token-ok { color: var(--ok); }
+.token-warn { color: var(--warn); }
+.token-bad { color: var(--bad); }
+.token-ok-banner {
+  background: var(--panel-strong);
+  border: 1px solid var(--ok);
+  color: var(--ok);
+}
+.marinex-workspace .mx-panel {
+  border-color: var(--border);
+  border-radius: 14px;
+  background: var(--panel);
+  box-shadow: var(--shadow);
+}
+.marinex-workspace .mx-input {
+  min-height: 40px;
+  border-color: var(--border-strong);
+  border-radius: 9px;
+  background: var(--input-fill);
+}
+.marinex-workspace .mx-btn-primary { min-height: 38px; padding-left: 18px; padding-right: 18px; }
+.overview-heading {
+  padding: clamp(24px, 3vw, 38px);
+  border: 1px solid var(--hero-heading-border);
+  border-radius: 16px;
+  background: linear-gradient(90deg, var(--hero-heading-a), var(--hero-heading-b)),
+    url('/landing/ocean-editorial.png') center 52% / cover;
+  color: var(--hero-text);
+}
+.overview-heading h1, .overview-heading p { color: var(--hero-text); }
+.overview-heading p:first-child { color: var(--hero-muted); }
+.overview-heading p:last-child { color: var(--hero-muted); }
+.overview-heading h1 { max-width: 880px; line-height: 1.08; }
+.overview-heading h1 span { color: var(--hero-text); }
+.marinex-workspace .overview-metric { min-height: 108px; background: var(--panel); }
+.overview-metric p:last-child { font-size: 1.45rem; }
+.overview-quick-link { border-color: var(--border); box-shadow: var(--shadow); }
+.overview-quick-link:hover { border-color: var(--border-strong); transform: translateY(-1px); }
+.map-info { max-width: calc(100% - 9rem); }
+.map-info > div { min-width: 0; }
+.map-info > div > span:last-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+@container (max-width: 560px) { .map-info-coordinates, .map-info-category { display: none; } }
+.marinex-map { container-type: inline-size; }
+@media (max-width: 1023px) {
+  .workspace-scroll { padding: 14px; }
+  .workspace-frame { padding: 22px; border-radius: 16px; }
+}
+@media (max-width: 639px) {
+  .workspace-scroll { padding: 9px; }
+  .workspace-frame { padding: 17px; border-radius: 14px; }
+}
+
+/* Embedded shell: drop the floating ocean card so pages can use the full pane. */
+.marinex-workspace.is-embedded {
+  background: var(--bg-fallback);
+}
+.marinex-workspace.is-embedded .workspace-scroll { padding: 0; }
+.marinex-workspace.is-embedded .workspace-frame {
+  max-width: none;
+  min-height: 100%;
+  margin: 0;
+  padding: 18px 22px 24px;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+  backdrop-filter: none;
+}
+.marinex-workspace.is-embedded .workspace-topbar {
+  background: var(--panel);
+  backdrop-filter: none;
 }

@@ -1,0 +1,28 @@
+entrypoint,repository path,resolution
+backend/app/main.py,backend/app/main.py,index
+benchmark_ais.py,scripts/benchmark_ais.py,index
+config.py,backend/app/core/config.py,index
+data_status.py,scripts/data_status.py,index
+database.py,backend/app/core/database.py,index
+evaluate.py,ml/evaluate.py,index
+evaluate_model.sh,scripts/evaluate_model.sh,index
+explain.py,ml/explain.py,index
+logging.py,backend/app/core/logging.py,index
+main.py,backend/app/main.py,index
+ml/data_audit/audit_dataset.py,ml/data_audit/audit_dataset.py,index
+ml/evaluate.py,ml/evaluate.py,index
+ml/explain.py,ml/explain.py,index
+ml/train.py,ml/train.py,index
+prepare_ais.py,ml/ais/prepare_ais.py | scripts/prepare_ais.py,index
+prepare_data_remote.sh,scripts/prepare_data_remote.sh,index
+run_pipeline_cli.py,scripts/run_pipeline_cli.py,index
+scripts/benchmark_ais.py,scripts/benchmark_ais.py,index
+scripts/data_status.py,scripts/data_status.py,index
+scripts/prepare_ais.py,scripts/prepare_ais.py,index
+scripts/run_pipeline_cli.py,scripts/run_pipeline_cli.py,index
+scripts/seed_demo_data.py,scripts/seed_demo_data.py,index
+seed_demo_data.py,scripts/seed_demo_data.py,index
+setup_gpu.sh,scripts/setup_gpu.sh,index
+smoke_two_stage.py,scripts/smoke_two_stage.py,index
+train.py,ml/train.py,index
+train_remote.sh,scripts/train_remote.sh,index

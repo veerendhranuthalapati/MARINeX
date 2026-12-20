@@ -1,0 +1,44 @@
+.marinex-workspace.is-overview { height: 100dvh; max-height: 100dvh; min-height: 0 !important; }
+.marinex-workspace.is-overview .workspace-scroll { min-height: 0; padding: 0; overflow: hidden; }
+.marinex-workspace.is-overview .workspace-frame, .marinex-workspace.is-overview.is-embedded .workspace-frame { width: 100%; max-width: none; height: 100%; min-height: 0; padding: 0; margin: 0; border: 0; border-radius: 0; box-shadow: none; background: transparent; }
+.overview-layout { display: grid; grid-template-columns: minmax(0, 1fr) minmax(340px, 400px); width: 100%; height: 100%; min-height: 0; }
+.overview-map-workspace { position: relative; min-width: 0; min-height: 0; overflow: hidden; background: #132733; }
+.overview-map-workspace > .marinex-map { height: 100%; }
+.overview-map-loading { display: grid; place-items: center; width: 100%; height: 100%; color: #eaf1ef; font-size: 13px; }
+.overview-map-caption-card { position: absolute; z-index: 5; top: 66px; left: 16px; max-width: min(340px, calc(100% - 32px)); padding: 14px 16px; border: 1px solid var(--border); border-radius: 12px; background: var(--panel-strong); color: var(--text); box-shadow: var(--shadow); backdrop-filter: blur(16px); }
+.overview-map-eyebrow, .overview-side-kicker { color: var(--text-3); font: 700 10px/1.4 monospace; letter-spacing: .14em; }
+.overview-map-caption-card p { margin: 6px 0 8px; color: var(--text-2); font-size: 12px; line-height: 1.5; }
+.overview-map-caption-card a { display: inline-flex; align-items: center; gap: 5px; color: var(--text); font-size: 11px; font-weight: 700; }
+.overview-side { min-width: 0; height: 100%; overflow-y: auto; border-left: 1px solid var(--border); background: var(--panel-solid); color: var(--text); }
+.overview-side-header { padding: 24px 22px 20px; border-bottom: 1px solid var(--border); }
+.overview-side-header h1 { margin: 10px 0 8px; font-size: 28px; line-height: 1.12; font-weight: 600; letter-spacing: -.04em; }
+.overview-side-header h1 span { color: #cfb92d; }
+.overview-side-header > p:last-child { color: var(--text-3); font-size: 12px; line-height: 1.55; }
+.overview-side-section { padding: 20px 22px; border-bottom: 1px solid var(--border); }
+.overview-side-section-heading { display: flex; justify-content: space-between; align-items: center; gap: 10px; margin-bottom: 14px; }
+.overview-side-section-heading h2 { color: var(--text); font-size: 14px; font-weight: 700; }
+.overview-side-section-heading > span { color: var(--text-3); font: 10px/1.4 monospace; letter-spacing: .08em; }
+.overview-metrics-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+.marinex-workspace .overview-side .overview-metric { min-width: 0; min-height: 100px; padding: 13px; border-radius: 12px; box-shadow: none; background: var(--panel-hover); }
+.overview-side .overview-metric p:last-child { font-size: 13px; line-height: 1.45; }
+.overview-side .overview-metric .text-xl { font-size: 19px; }
+.overview-side .overview-metric .mx-btn-ghost { min-height: 30px; padding: 4px 8px; font-size: 10px; }
+.overview-layer-settings label { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 10px 0; border-top: 1px solid var(--border); cursor: pointer; }
+.overview-layer-settings strong, .overview-layer-settings small { display: block; }
+.overview-layer-settings strong { color: var(--text); font-size: 12px; font-weight: 600; }
+.overview-layer-settings small, .overview-layer-settings p { margin-top: 3px; color: var(--text-3); font-size: 11px; line-height: 1.5; }
+.overview-layer-settings input { width: 17px; height: 17px; accent-color: #d7c84e; }
+.overview-side .pipeline-stepper { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.overview-side .pipeline-step a { min-height: 70px; padding: 10px; }
+.overview-side .overview-quick-link { padding: 10px; box-shadow: none; }
+.overview-side .overview-activity { background: var(--panel-hover); }
+@media (max-width: 1100px) { .overview-layout { grid-template-columns: minmax(0, 1fr) 340px; } }
+@media (max-width: 767px) {
+  .marinex-workspace.is-overview { height: calc(100dvh - 52px); max-height: none; }
+  .marinex-workspace.is-overview .workspace-scroll { overflow: hidden; }
+  .marinex-workspace.is-overview .workspace-frame, .marinex-workspace.is-overview.is-embedded .workspace-frame { height: 100%; }
+  .overview-layout { height: auto; }
+  .overview-layout { display: flex; flex-direction: column; }
+  .overview-map-workspace { height: max(420px, 55dvh); flex: 0 0 auto; }
+  .overview-side { height: auto; overflow: visible; border-left: 0; border-top: 1px solid var(--border); }
+}

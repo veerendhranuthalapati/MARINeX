@@ -76,6 +76,7 @@ class CSVAISProvider(AISProvider):
                     metadata_json={
                         "point_count": len(group),
                         "avg_speed_knots": round(float(group["speed_knots"].mean()), 2),
+                        "source_provider": "SAMPLE_DATA",
                     },
                 )
             )
@@ -159,3 +160,13 @@ class CSVAISProvider(AISProvider):
             if traj and traj.point_count > 0:
                 trajectories.append(traj)
         return trajectories
+
+    def get_source_information(self) -> Dict[str, Any]:
+        return {
+            "provider_id": "SAMPLE_DATA",
+            "provider_type": "SAMPLE_CSV",
+            "tracks_supported": True,
+            "events_supported": False,
+            "sample_csv_used": True,
+            "path": str(self.csv_path),
+        }
