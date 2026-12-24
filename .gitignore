@@ -114,3 +114,5 @@ lcov.info
 *.npz
 data/
 experiments/**/checkpoints/
+
+copilot-worktrees/
