@@ -1,0 +1,19 @@
+dataset: REAL_S1_V1
+splits: [TRAIN, VAL]
+channels: [VH, VV]
+clip_db: [-50, 10]
+seed: 42
+classifier:
+  model: OilLookalikeClassifier
+  feature_mode: vh_vv
+  epochs: 6
+  batch_size: 4
+  lr: 0.0003
+  weight_decay: 0.0001
+segmenters:
+  s1: experiments/real_s1/copilot_S1_scene_median_seed42/checkpoints/checkpoint_best.pt
+  a1b: experiments/runs_new/screen_2026-12-25/A1b/epoch_007/best.pt
+pixel_thresholds: [0.50, 0.84]
+scene_scores: [mean, top1pct, connected]
+gates: [none, hard, soft, uncertainty]
+test_locked: true
