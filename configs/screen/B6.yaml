@@ -1,0 +1,4 @@
+inherit: A_winner
+epochs: 8
+change:
+  grad_clip: 1.0

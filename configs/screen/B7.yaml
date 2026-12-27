@@ -1,0 +1,4 @@
+inherit: A_winner
+epochs: 8
+change:
+  weight_decay: 0.01

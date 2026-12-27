@@ -189,10 +189,18 @@ export function mapUiDetectorToBackendMethod(detectorName: string): string {
   const key = detectorName.toLowerCase();
   if (key === 'classical' || key === 'classical_baseline') return 'CLASSICAL_BASELINE';
   if (key === 'mock' || key === 'mock_dl') return 'MOCK';
+  if (key === 's1_soft_gate') return 'S1_SOFT_GATE';
   // unet / unetpp / segformer and aliases use the validated production checkpoint path
   if (['unet', 'unetpp', 'segformer', 'production_ml'].includes(key)) return 'PRODUCTION_ML';
   const upper = detectorName.toUpperCase();
-  if (upper === 'PRODUCTION_ML' || upper === 'CLASSICAL_BASELINE' || upper === 'MOCK') return upper;
+  if (
+    upper === 'PRODUCTION_ML' ||
+    upper === 'S1_SOFT_GATE' ||
+    upper === 'CLASSICAL_BASELINE' ||
+    upper === 'MOCK'
+  ) {
+    return upper;
+  }
   return 'PRODUCTION_ML';
 }
 

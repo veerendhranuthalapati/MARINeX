@@ -1,0 +1,34 @@
+dataset: REAL_S1_V1
+index: processed/sentinel1/cache_index.csv
+cache: processed/sentinel1/cache
+splits:
+- TRAIN
+- VAL
+channels:
+- VH
+- VV
+swap: false
+clip_db:
+- -50
+- 10
+tile: 256
+crops_per_scene: 4
+positive_fraction: 0.5
+seed: 42
+batch_size: 8
+optimizer: AdamW
+lr: 0.001
+weight_decay: 0.0001
+schedule: cosine
+epochs: 12
+amp: false
+grad_clip: null
+augmentation: flips_rot90
+loss: BCEWithDiceLoss
+dice_mode: per_sample
+pos_weight: auto_train_pixels
+threshold: 0.5
+initialization: random
+source: b0_real_s1_unet_frozen.yaml
+model: UNetBaseline
+base_features: 32

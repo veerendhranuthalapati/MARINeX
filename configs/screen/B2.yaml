@@ -1,0 +1,4 @@
+inherit: A_winner
+epochs: 8
+change:
+  lr: 0.0003

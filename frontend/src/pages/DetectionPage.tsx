@@ -232,6 +232,12 @@ export const DetectionPage: React.FC = () => {
                     badge: 'BASELINE',
                   },
                   {
+                    id: 's1_soft_gate',
+                    name: 'S1 + VH/VV Soft Gate (opt-in)',
+                    detail: '2048×2048×2 float32 dB [VH, VV] .npz; un-georeferenced masks stay off map',
+                    badge: 'REAL S1',
+                  },
+                  {
                     id: 'classical',
                     name: 'Adaptive Otsu + Dark Spot Filter',
                     detail: 'Classical baseline; results require review',

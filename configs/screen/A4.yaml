@@ -1,0 +1,38 @@
+dataset: REAL_S1_V1
+index: processed/sentinel1/cache_index.csv
+cache: processed/sentinel1/cache
+splits:
+- TRAIN
+- VAL
+channels:
+- VH
+- VV
+swap: false
+clip_db:
+- -50
+- 10
+tile: 256
+crops_per_scene: 4
+positive_fraction: null
+seed: 42
+batch_size: 8
+optimizer: AdamW
+lr: 0.001
+weight_decay: 0.0001
+schedule: cosine
+epochs: 12
+amp: false
+grad_clip: null
+augmentation: flips_rot90
+loss: bag_cross_entropy
+dice_mode: null
+pos_weight: null
+threshold: 0.5
+initialization: random
+source: m2_scene_mil.yaml
+model: UNet encoder + attention MIL
+base_features: 32
+pooling: attention
+dropout: 0.1
+classes: 3
+lambda_scene: 0.2

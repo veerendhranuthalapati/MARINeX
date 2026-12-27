@@ -25,6 +25,7 @@ from app.core.status import StatusLabel, make_provenance
 from app.utils.artifacts import DetectionArtifactStore
 from app.utils.image import mask_to_polygon_coordinates
 from app.services.detection.production_ml import ProductionMLDetector
+from app.services.detection.s1_soft_gate import S1SoftGateDetector
 from app.services.detection.classical_baseline import ClassicalBaselineDetector
 from app.services.detection.mock_detector import MockOilSpillDetector
 from app.services.detection.characterizer import SlickCharacterizer
@@ -49,11 +50,16 @@ class DetectionService:
         m = method.upper()
         if m == "PRODUCTION_ML":
             return ProductionMLDetector()
+        if m == "S1_SOFT_GATE":
+            return S1SoftGateDetector()
         if m == "CLASSICAL_BASELINE":
             return ClassicalBaselineDetector()
         if m == "MOCK":
             return MockOilSpillDetector()
-        raise ValueError(f"Unknown detection method '{method}'. Use PRODUCTION_ML, CLASSICAL_BASELINE or MOCK.")
+        raise ValueError(
+            f"Unknown detection method '{method}'. "
+            "Use PRODUCTION_ML, S1_SOFT_GATE, CLASSICAL_BASELINE or MOCK."
+        )
 
     def run_on_scene(
         self,
@@ -77,7 +83,10 @@ class DetectionService:
 
         # Resolve image array (for artifact persistence).
         img_arr = None
-        if image_source is not None and isinstance(image_source, str):
+        if method_u == "S1_SOFT_GATE":
+            # S1SoftGateDetector handles .npz paths and ndarray validation directly.
+            img_arr = None
+        elif image_source is not None and isinstance(image_source, str):
             import os
             from PIL import Image
             if os.path.exists(image_source):
@@ -86,8 +95,15 @@ class DetectionService:
             img_arr = image_source
 
         try:
-            pred = detector.predict(image_input=img_arr if img_arr is not None else image_source,
-                                    bbox=bbox)
+            predict_kwargs: Dict[str, Any] = {"bbox": bbox}
+            if method_u == "S1_SOFT_GATE":
+                if confidence_threshold is not None:
+                    predict_kwargs["threshold"] = confidence_threshold
+                predict_kwargs["georeferenced"] = False
+            pred = detector.predict(
+                image_input=img_arr if img_arr is not None else image_source,
+                **predict_kwargs,
+            )
         except Exception as e:
             logger.error(f"Detection {method_u} failed on scene {scene_id}: {e}")
             DetectionRunRepository.create(
@@ -97,10 +113,12 @@ class DetectionService:
                 metadata_json={"error": str(e)},
                 threshold=None, confidence=None,
             )
-            return [], {"status": self.ERROR, "message": "Detection pipeline failed. No slicks produced.",
+            return [], {"status": self.ERROR, "message": f"Detection pipeline failed: {e}",
                         "model": detector_meta.get("architecture", detector_meta.get("algorithm", method_u))}
 
         confidence = float(pred.get("confidence", 0.0))
+        georeferenced = bool(pred.get("georeferenced", True))
+        crs = pred.get("crs", None)
 
         # --- Determine masks: PRODUCTION_ML exposes raw+post; classical/mock reuse same mask ---
         raw_mask = pred.get("raw_mask")
@@ -114,9 +132,9 @@ class DetectionService:
             raw_mask = seg_mask
             post_mask = seg_mask
 
-        # --- Extract polygons from the POST-processed mask (Phase 5 boundary) ---
+        # --- Extract polygons only when georeferenced ---
         polygons = pred.get("polygons", [])
-        if not polygons and post_mask is not None and isinstance(post_mask, np.ndarray) and post_mask.size:
+        if georeferenced and not polygons and post_mask is not None and isinstance(post_mask, np.ndarray) and post_mask.size:
             min_px = (detector.postprocess.get("min_area_px", 20)
                       if method_u == "PRODUCTION_ML" else getattr(detector, "min_cluster_pixels", 50))
             polygons = mask_to_polygon_coordinates(post_mask, bbox=bbox, min_pixels=int(min_px))
@@ -138,10 +156,36 @@ class DetectionService:
                 },
             )
 
-        # --- Failure / empty / low-confidence handling (Phase 38-40) ---
+        # --- Failure / empty / low-confidence / non-georeferenced handling ---
         model_id = detector_meta.get("adapter", detector_meta.get("algorithm", method_u))
         model_version = pred.get("metadata", {}).get("algorithm") or detector_meta.get("architecture", method_u)
-        threshold = None
+        threshold = pred.get("threshold") if method_u == "S1_SOFT_GATE" else None
+
+        if not georeferenced:
+            status = self.SLICKS_FOUND if pred.get("oil_detected") else self.NO_SLICKS
+            DetectionRunRepository.create(
+                db=db, scene_id=scene_id, incident_id=incident_id,
+                model_id=model_id, model_version=model_version,
+                threshold=threshold, status=status,
+                artifact_path=artifact_path, confidence=confidence,
+                metadata_json={
+                    "polygon_count": 0,
+                    "georeferenced": False,
+                    "crs": None,
+                    **pred.get("meta", pred.get("metadata", {})),
+                })
+            return [], {
+                "status": status,
+                "message": "Non-georeferenced detection completed; no polygons drawn on map.",
+                "model": model_version,
+                "confidence": confidence,
+                "georeferenced": False,
+                "crs": None,
+                "oil_pixels": pred.get("oil_pixels_raw", 0),
+                "scene_proba": pred.get("scene_proba"),
+                "cpu_seconds": pred.get("cpu_seconds"),
+                "artifact_path": artifact_path,
+            }
 
         if confidence <= 0.0 or not polygons:
             status = self.NO_SLICKS

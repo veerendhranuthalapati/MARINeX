@@ -1,3 +1,4 @@
+from pathlib import Path
 from typing import Optional, List, Dict, Any
 from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy.orm import Session
@@ -10,6 +11,26 @@ from app.schemas.slick import SlickResponse
 from app.core.logging import logger
 
 router = APIRouter(prefix="/detection", tags=["Oil Spill Detection"])
+
+
+def _resolve_scene_image(scene_id: str, file_path: Optional[str], method: str) -> Optional[str]:
+    """Return a verified image path or raise 422; never fall back to a sample PNG."""
+    if method.upper() == "MOCK":
+        return file_path
+    if not file_path:
+        raise HTTPException(
+            status_code=422,
+            detail=f"Scene '{scene_id}' has no image file path configured.",
+        )
+    candidate = Path(file_path)
+    if not candidate.is_absolute():
+        candidate = settings.BASE_DIR.parent / candidate
+    if not candidate.is_file():
+        raise HTTPException(
+            status_code=422,
+            detail=f"Scene '{scene_id}' image file not found at '{file_path}'.",
+        )
+    return str(candidate)
 
 
 @router.post("/run/{scene_id}", response_model=List[SlickResponse])
@@ -25,6 +46,8 @@ def run_detection(
 
     - PRODUCTION_ML: validated UNet (VV_VH_DIFF, percentile preproc). Raises instead
       of fabricating output if the checkpoint is missing.
+    - S1_SOFT_GATE: opt-in REAL_S1 S1 + VH/VV classifier soft gate (2-band float32
+      dB .npz). Emits georeferenced=false without real CRS metadata.
     - CLASSICAL_BASELINE: explainable Otsu/adaptive-threshold baseline.
     - MOCK: deterministic demo geometry (DEMO_DATA only).
 
@@ -36,10 +59,7 @@ def run_detection(
         raise HTTPException(status_code=404, detail=f"Scene '{scene_id}' not found.")
 
     bbox = scene.bounding_box or [71.15, 19.15, 71.68, 19.55]
-    img_source = scene.file_path
-    if not img_source or not (settings.BASE_DIR.parent / img_source).exists():
-        sample_img = settings.SAMPLES_DIR / "imagery" / "sentinel1_20260301_sar_sample.png"
-        img_source = str(sample_img) if sample_img.exists() else None
+    img_source = _resolve_scene_image(scene_id, scene.file_path, method)
 
     service = DetectionService()
     slicks, run_meta = service.run_on_scene(

@@ -1,0 +1,31 @@
+# REAL_S1 V1. Stage 1 verified from TIFF tag 65000 and compact cache writer.
+dataset: REAL_S1_V1
+cache: processed/sentinel1/cache
+index: processed/sentinel1/cache_index.csv
+splits: [TRAIN, VAL]
+channels: [VH, VV]
+swap: false
+clip_db: [-50, 10]
+tile: 256
+stride: 256
+model: {name: UNetBaseline, base_features: 32, in_channels: 2}
+loss: BCEWithLogits + soft Dice
+# TRAIN: (7541358592 - 106346745) / 106346745 = 69.91292349
+pos_weight: 69.91
+optimizer: AdamW
+lr: 0.001
+# experiments/runs/20260918_102032_baseline_unet_seed42/config.yaml lines 11 and 17
+weight_decay: 0.0001
+batch_size: 8
+schedule: cosine
+epochs: 50
+seed: 42
+threshold: 0.5
+select: max_val_ap
+training: float32 with TF32 enabled
+validation: autocast float16 logits, float32 sigmoid and loss, AP over all distinct representable scores
+sampling: all nonoverlapping tiles per epoch, shuffled in four-scene blocks for TRAIN, fixed for VAL
+smoke: {train_tiles: 32, val_tiles: 16, epochs: 1}
+guard: {pause_c: 86, resume_below_c: 80, stop_c: 90, min_free_gib: 5}
+output: experiments/runs_new/real_s1_v1_baseline_vhvv_v1
+reports: reports/train_2026-12-25
